@@ -4,7 +4,7 @@ import brand
 import os
 import datetime
 import pymupdf
-from PySide6.QtCore import Qt, QSettings, QRectF, QMarginsF, QTimer, QEventLoop, QPointF
+from PySide6.QtCore import Qt, QSettings, QRectF, QMarginsF, QTimer, QEventLoop, QPointF, QEvent
 from PySide6.QtGui import QImage, QPainter, QPageSize, QPageLayout, QFont, QColor, QPen, QPixmap
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
                                QComboBox, QSpinBox, QProgressDialog, QMessageBox,
@@ -466,6 +466,7 @@ class PrintDialog(QDialog):
         self.pv.setAlignment(Qt.AlignCenter)
         self.pv.setMinimumSize(300, 300)
         self.pv.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.pv.installEventFilter(self)          # גלגלת על הגיליון מעבירה בין גיליונות
         self.pv.setStyleSheet("background: transparent; color:#5f6670; font-size:11pt;")
         cv.addWidget(self.pv, 1)
         nav = QHBoxLayout()
@@ -593,6 +594,24 @@ class PrintDialog(QDialog):
         n = len(self.jobs())
         self.sheet = max(0, min(n - 1, self.sheet + d))
         self.timer.start()
+
+    def eventFilter(self, obj, ev):
+        if obj is self.pv and ev.type() == QEvent.Wheel:
+            self.wheelEvent(ev)
+            return True
+        return super().eventFilter(obj, ev)
+
+    def wheelEvent(self, ev):
+        """גלגלת העכבר על התצוגה המקדימה: למטה – הגיליון הבא, למעלה – הקודם (תפריטים ושדות מקבלים את הגלגלת בעצמם)."""
+        self._wheel = getattr(self, "_wheel", 0) + ev.angleDelta().y()
+        steps = int(self._wheel / 120)
+        if steps:
+            self._wheel -= steps * 120
+            old = self.sheet
+            self._go(-steps)
+            if self.sheet != old:
+                self._render_preview()       # מיד, בלי לחכות לטיימר – גלילה רציפה מרגישה חלקה
+        ev.accept()
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
