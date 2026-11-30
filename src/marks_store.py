@@ -46,6 +46,78 @@ def hide_layer(doc):
         pass
 
 
+def _inherited_resources(doc, page):
+    """המשאבים (גופנים, תמונות) שהעמוד יורש מצומת העמודים שמעליו, כמספר אובייקט – או 0."""
+    x = page.xref
+    for _ in range(32):
+        t, v = doc.xref_get_key(x, "Parent")
+        if t != "xref":
+            return 0
+        x = int(v.split()[0])
+        t, v = doc.xref_get_key(x, "Resources")
+        if t == "xref":
+            return int(v.split()[0])
+        if t == "dict":                     # מילון מוטבע: מעתיקים לאובייקט נפרד כדי לקרוא את המפתחות
+            nx = doc.get_new_xref()
+            doc.update_object(nx, v)
+            return nx
+    return 0
+
+
+def _ref_entries(doc, t, v):
+    """זוגות (שם, הפניה) מתוך מילון משאבים משני (Font / XObject / ...)."""
+    import re
+    if t == "xref":
+        x = int(v.split()[0])
+        return [(k, doc.xref_get_key(x, k)) for k in doc.xref_get_keys(x)]
+    if t == "dict":
+        return [(n, ("xref", r)) for n, r in re.findall(r"/([^\s/<>\[\]()]+)\s*(\d+\s+\d+\s+R)", v)]
+    return []
+
+
+def own_resources(doc, page):
+    """לפני כתיבה לעמוד: מוודא שלעמוד יש עותק משלו של המשאבים שהוא יורש.
+    בלי זה, הוספת חתימה בשכבה יוצרת לעמוד מילון משאבים חדש שמסתיר את הגופנים והתמונות
+    המקוריים – והעמוד נהרס (קורה בקבצים שבהם המשאבים יושבים בצומת העמודים, למשל של חברת החשמל).
+    גם מתקן עמוד שכבר נפגע כך: משלים שמות שחסרים בעמוד. מחזיר True אם שינה משהו."""
+    try:
+        ix = _inherited_resources(doc, page)
+        if not ix:
+            return False
+        px = page.xref
+        t, v = doc.xref_get_key(px, "Resources")
+        if t == "null":
+            doc.xref_set_key(px, "Resources", doc.xref_object(ix, compressed=True))
+            return True
+        changed = False
+        for k in doc.xref_get_keys(ix):
+            kt, kv = doc.xref_get_key(ix, k)
+            pt, pv = doc.xref_get_key(px, "Resources/" + k)
+            if pt == "null":
+                doc.xref_set_key(px, "Resources/" + k, kv)
+                changed = True
+            elif k != "ProcSet":
+                have = {n for n, _ in _ref_entries(doc, pt, pv)}
+                for n, (nt, nv) in _ref_entries(doc, kt, kv):
+                    if n not in have and nt in ("xref", "dict", "name", "int", "float", "array"):
+                        doc.xref_set_key(px, f"Resources/{k}/{n}", nv)
+                        changed = True
+        return changed
+    except Exception:
+        return False
+
+
+def repair(doc):
+    """מתקן עמודים שנפגעו בגרסאות קודמות (רק בקבצים עם סימוני טיקטין). מחזיר True אם תוקן משהו."""
+    if not has_marks(doc):
+        return False
+    fixed = False
+    for page in doc:
+        if any(doc.xref_stream(x)[:len(A.MARK_TAG)] == A.MARK_TAG for x in page.get_contents()):
+            fixed = own_resources(doc, page) or fixed
+    return fixed
+
+
 def strip_page(doc, page):
     """מסיר מהעמוד את זרמי התוכן של סימונים שנצרבו בשמירה קודמת."""
     import re
@@ -69,6 +141,8 @@ def strip_page(doc, page):
             used.update(n.decode("latin-1") for n in re.findall(rb"/([^\s/<>\[\]()]+)\s+Do\b", doc.xref_stream(x)))
         except Exception:
             pass
+    if names - used:
+        own_resources(doc, page)
     for n in names - used:
         try:
             doc.xref_set_key(page.xref, f"Resources/XObject/{n}", "null")
@@ -130,6 +204,7 @@ def save(doc, items, scales):
             if not lst or i >= doc.page_count:
                 continue
             page = doc[i]
+            own_resources(doc, page)
             page.wrap_contents()
             before = set(page.get_contents())
             A.bake_page(page, lst, scales.get(i, 50.0))

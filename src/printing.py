@@ -1,5 +1,5 @@
 # הדפסה עם תצוגה מקדימה: כל הקובץ / עמוד נוכחי / מסך נוכחי / בחירת חלון,
-# A4 או A3, צבע או שחור-לבן. בשולי כל גיליון: שם הקובץ, תאריך ההדפסה וקנ"מ ההדפסה.
+# A4 או A3, צבע או שחור-לבן (ברירת מחדל: כל הגיליונות, A4, שחור-לבן, מותאם לגיליון). בשולי כל גיליון: שם הקובץ, תאריך ההדפסה וקנ"מ ההדפסה.
 import brand
 import os
 import datetime
@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt, QSettings, QRectF, QMarginsF, QTimer, QEventLoop,
 from PySide6.QtGui import QImage, QPainter, QPageSize, QPageLayout, QFont, QColor, QPen, QPixmap
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
                                QComboBox, QSpinBox, QProgressDialog, QMessageBox,
-                               QApplication, QSizePolicy)
+                               QApplication, QSizePolicy, QWidget)
 from PySide6.QtPrintSupport import QPrinter, QPrinterInfo
 
 RANGES = [("all", "כל הקובץ"), ("page", "עמוד נוכחי"), ("pages", "עמודים נבחרים"), ("screen", "מסך נוכחי"),
@@ -141,80 +141,197 @@ def draw_sheet(p, area_w, area_h, res, doc, pno, clip, bw, overlay, S, fname, wh
     return printed, cut
 
 
+OTHER = "other"
+
+DLG_STYLE = """
+QDialog#printdlg { background: #ffffff; }
+QFrame#side { background: #ffffff; border-left: 1px solid #d5d9de; }
+QLabel#dlgTitle { color: #1f2328; font-size: 15pt; font-weight: 700; }
+QLabel#fld { color: #5f6670; font-size: 9pt; font-weight: 600; padding: 0; }
+QFrame#tblock { background: #ffffff; border: 1.5px solid #1f2328; }
+QFrame#tbHead { background: #1f2328; }
+QLabel#tbHeadTxt { color: #ffffff; font-size: 9pt; font-weight: 600; }
+QLabel#tbValue { color: #c8202f; font-size: 30pt; font-weight: 700; }
+QLabel#tbSub { color: #1f2328; font-size: 9.5pt; }
+QFrame#tbRule { background: #1f2328; max-height: 1px; min-height: 1px; }
+QLabel#tbWarn { color: #c8202f; font-size: 9pt; }
+QFrame#canvas { background: #e4e7eb; }
+QLabel#navLbl { color: #3d434b; font-size: 9.5pt; }
+QPushButton#navBtn { background: #ffffff; color: #1f2328; border: 1px solid #c4c9d0; border-radius: 4px;
+                     min-height: 28px; min-width: 34px; font-size: 11pt; padding: 0 8px; }
+QPushButton#navBtn:hover { background: #f2f4f7; }
+QPushButton#navBtn:disabled { color: #b3b8bf; border-color: #dfe2e6; }
+QPushButton#primaryBtn { min-height: 38px; font-size: 11pt; }
+QPushButton#plainBtn { min-height: 38px; }
+QComboBox, QLineEdit, QSpinBox { min-height: 32px; max-height: 32px; padding: 0 8px; }
+"""
+
+
+def _with_shadow(pm):
+    """הגיליון בתצוגה המקדימה עם צל רך, כמו דף שמונח על שולחן."""
+    d = 8
+    out = QPixmap(pm.width() + 2 * d, pm.height() + 2 * d)
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setPen(Qt.NoPen)
+    for k in range(d, 0, -1):
+        p.setBrush(QColor(20, 30, 45, int(5 + 3 * (d - k))))
+        p.drawRoundedRect(QRectF(d - k + 1, d - k + 3, pm.width() + 2 * k - 2, pm.height() + 2 * k - 2), k, k)
+    p.drawPixmap(d, d, pm)
+    p.setPen(QColor(190, 196, 204))
+    p.setBrush(Qt.NoBrush)
+    p.drawRect(QRectF(d - 0.5, d - 0.5, pm.width(), pm.height()))
+    p.end()
+    return out
+
+
+def _combo_style():
+    """תפריטים נפתחים: חץ ברור בצד שמאל, הטקסט מימין, ורשימה נוחה לבחירה."""
+    import tempfile
+    path = os.path.join(tempfile.gettempdir(), brand.TMP + "-arrow.png")
+    if not os.path.exists(path):
+        pm = QPixmap(20, 12)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        pen = QPen(QColor("#5f6670"), 2.2)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        p.drawPolyline([QPointF(5, 3.5), QPointF(10, 8.5), QPointF(15, 3.5)])
+        p.end()
+        pm.save(path)
+    u = path.replace("\\", "/")
+    return f"""
+QComboBox {{ padding: 0 12px 0 32px; }}
+QComboBox:hover {{ border-color: #9aa1ab; }}
+QComboBox:focus {{ border-color: #c8202f; }}
+QComboBox::drop-down {{ subcontrol-origin: padding; subcontrol-position: center right; width: 30px; border: none; }}
+QComboBox::down-arrow {{ image: url("{u}"); width: 10px; height: 6px; }}
+QComboBox QAbstractItemView {{ border: 1px solid #c4c9d0; selection-background-color: #c8202f;
+    selection-color: #ffffff; outline: 0; padding: 4px; }}
+QComboBox QAbstractItemView::item {{ min-height: 28px; padding: 0 10px; }}
+"""
+
+
+class _Combo(QComboBox):
+    """תפריט נפתח שהטקסט שלו מיושר לימין גם בחלון מימין לשמאל (ב-Qt הוא נצמד לשמאל)."""
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        from PySide6.QtWidgets import QStyledItemDelegate
+        self.setItemDelegate(QStyledItemDelegate(self))     # מכבד יישור לימין ואת עיצוב הפריטים
+        self.view().setLayoutDirection(Qt.RightToLeft)       # גם הרשימה שנפתחת מימין לשמאל
+
+    def showPopup(self):
+        al = Qt.AlignAbsolute | Qt.AlignRight | Qt.AlignVCenter
+        for i in range(self.count()):
+            self.setItemData(i, al, Qt.TextAlignmentRole)
+        super().showPopup()
+
+    def paintEvent(self, ev):
+        from PySide6.QtWidgets import QStylePainter, QStyleOptionComboBox, QStyle
+        p = QStylePainter(self)
+        opt = QStyleOptionComboBox()
+        self.initStyleOption(opt)
+        txt = opt.currentText
+        opt.currentText = ""
+        p.drawComplexControl(QStyle.CC_ComboBox, opt)
+        r = self.style().subControlRect(QStyle.CC_ComboBox, opt, QStyle.SC_ComboBoxEditField, self)
+        p.setPen(self.palette().color(self.palette().ColorRole.Text if self.isEnabled() else self.palette().ColorRole.PlaceholderText))
+        p.drawText(r.adjusted(2, 0, -2, 0), Qt.AlignAbsolute | Qt.AlignRight | Qt.AlignVCenter,
+                   self.fontMetrics().elidedText(txt, Qt.ElideRight, r.width() - 4))
+
+
 class PrintDialog(QDialog):
     def __init__(self, main):
+        from PySide6.QtWidgets import QLineEdit, QFrame, QGridLayout
         super().__init__(main)
         self.main = main
         self.view = main.view
+        self.setObjectName("printdlg")
         self.setWindowTitle("הדפסה")
         self.setLayoutDirection(Qt.RightToLeft)
+        self.setStyleSheet(DLG_STYLE + _combo_style())
         self.window_job = None
         self._cache = {}
         self.sheet = 0
         st = QSettings(*brand.ORG)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(10)
+        n = len(self.view.sizes)
 
-        row1 = QHBoxLayout()
-        row1.setSpacing(8)
-        lay.addLayout(row1)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        def seg(title, items, saved, tips=None):
-            # תפריט נפתח (לא כרטיסיות)
-            row1.addWidget(QLabel(title))
-            box = QComboBox()
+        # ----- פאנל ההגדרות (מימין)
+        side = QFrame()
+        side.setObjectName("side")
+        side.setFixedWidth(330)
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(22, 18, 22, 18)
+        sl.setSpacing(0)
+        root.addWidget(side)
+
+        t = QLabel("הדפסה")
+        t.setObjectName("dlgTitle")
+        sl.addWidget(t)
+        sl.addSpacing(14)
+
+        # בלוק כותרת בסגנון גיליון שרטוט: קנה המידה שיודפס בפועל
+        tb = QFrame()
+        tb.setObjectName("tblock")
+        tl = QVBoxLayout(tb)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.setSpacing(0)
+        head = QFrame()
+        head.setObjectName("tbHead")
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(10, 4, 10, 4)
+        ht = QLabel("קנה מידה בהדפסה")
+        ht.setObjectName("tbHeadTxt")
+        hl.addWidget(ht)
+        tl.addWidget(head)
+        self.tb_value = QLabel("—")
+        self.tb_value.setObjectName("tbValue")
+        self.tb_value.setAlignment(Qt.AlignCenter)
+        self.tb_value.setLayoutDirection(Qt.LeftToRight)
+        self.tb_value.setContentsMargins(0, 6, 0, 4)
+        tl.addWidget(self.tb_value)
+        rule = QFrame()
+        rule.setObjectName("tbRule")
+        tl.addWidget(rule)
+        self.tb_sub = QLabel("")
+        self.tb_sub.setObjectName("tbSub")
+        self.tb_sub.setAlignment(Qt.AlignCenter)
+        self.tb_sub.setContentsMargins(8, 5, 8, 6)
+        self.tb_sub.setWordWrap(True)
+        tl.addWidget(self.tb_sub)
+        sl.addWidget(tb)
+        self.info = QLabel("")
+        self.info.setObjectName("tbWarn")
+        self.info.setWordWrap(True)
+        self.info.setContentsMargins(0, 6, 0, 0)
+        sl.addWidget(self.info)
+        sl.addSpacing(12)
+
+        def field(title, w):
+            lb = QLabel(title)
+            lb.setObjectName("fld")
+            sl.addWidget(lb)
+            sl.addSpacing(4)
+            sl.addWidget(w)
+            sl.addSpacing(12)
+            return w
+
+        def combo(items, tips=None):
+            box = _Combo()
             for key, text in items:
                 box.addItem(text, key)
                 if tips and tips.get(key):
                     box.setItemData(box.count() - 1, tips[key], Qt.ToolTipRole)
-            i = box.findData(saved)
-            box.setCurrentIndex(i if i >= 0 else 0)
-            box.setMinimumWidth(130)
-            row1.addWidget(box)
-            row1.addSpacing(14)
             return box
 
-        n = len(self.view.sizes)
-        saved_range = st.value("pr_range", "page")
-        if saved_range == "window":
-            saved_range = "page"
-        self.g_range = seg("מה להדפיס", RANGES, saved_range, {
-            "all": f"כל {n} העמודים", "page": "העמוד שמוצג כעת",
-            "pages": "מקלידים עמודים: טווח במקף (2-5) ועמודים בודדים בפסיק (1,3,7)",
-            "screen": "בדיוק מה שרואים כרגע בחלון",
-            "window": "החלון ייסגר לרגע — גוררים מלבן על השרטוט"})
-        from PySide6.QtWidgets import QLineEdit
-        self.pages_edit = QLineEdit(st.value("pr_pages", "") or "")
-        self.pages_edit.setPlaceholderText("למשל 1-3,5")
-        self.pages_edit.setToolTip(f"עמודים להדפסה מתוך {n}: טווח במקף (2-5), עמודים בודדים בפסיק (1,3,7), "
-                                   "או שילוב (1-3,6,9-12)")
-        self.pages_edit.setFixedWidth(130)
-        self.pages_edit.setAlignment(Qt.AlignCenter)
-        self.pages_edit.setLayoutDirection(Qt.LeftToRight)
-        row1.insertWidget(row1.indexOf(self.g_range) + 1, self.pages_edit)
-        self.pages_edit.textChanged.connect(lambda *_: self._changed())
-        self.g_paper = seg("גיליון", PAPERS, st.value("pr_paper", "A3"))
-        self.g_color = seg("צבע", COLORS, st.value("pr_color", "color"),
-                           {"bw": "קווים צבעוניים בהירים יודפסו כהים"})
-        row1.addWidget(QLabel("קנ\"מ הדפסה"))
-        self.g_scale = QComboBox()
-        self.g_scale.setEditable(True)
-        self.g_scale.addItems(PRINT_SCALES)
-        self.g_scale.setInsertPolicy(QComboBox.NoInsert)
-        self.g_scale.setMinimumWidth(140)
-        self.g_scale.setToolTip("התאמה לגיליון – השרטוט מוגדל או מוקטן למלוא הגיליון.\n"
-                                "קנ\"מ קבוע (למשל 1:100) – מודפס בגודל אמיתי לפי קנ\"מ השרטוט. אפשר להקליד כל קנ\"מ.")
-        self.g_scale.setCurrentText(st.value("pr_scale", FIT) or FIT)
-        row1.addWidget(self.g_scale)
-        row1.addSpacing(14)
-        row1.addStretch(1)
-
-        row2 = QHBoxLayout()
-        row2.setSpacing(8)
-        lay.addLayout(row2)
-        row2.addWidget(QLabel("מדפסת"))
-        self.printer_box = QComboBox()
+        self.printer_box = _Combo()
         names = QPrinterInfo.availablePrinterNames()
         default = QPrinterInfo.defaultPrinterName()
         self.printer_box.addItems(names or ["(לא נמצאה מדפסת)"])
@@ -223,62 +340,141 @@ class PrintDialog(QDialog):
             self.printer_box.setCurrentText(last)
         elif default in names:
             self.printer_box.setCurrentText(default)
-        self.printer_box.setMinimumWidth(280)
-        row2.addWidget(self.printer_box)
-        row2.addSpacing(14)
-        row2.addWidget(QLabel("עותקים"))
+        field("מדפסת", self.printer_box)
+
+        # מה להדפיס + שדה עמודים באותה שורה
+        self.g_range = combo(RANGES, {
+            "all": f"כל {n} הגיליונות בקובץ", "page": "העמוד שמוצג כעת",
+            "pages": "מקלידים עמודים: טווח במקף (2-5) ועמודים בודדים בפסיק (1,3,7)",
+            "screen": "בדיוק מה שרואים כרגע בחלון",
+            "window": "החלון ייסגר לרגע — גוררים מלבן על השרטוט"})
+        self.g_range.setItemText(0, f"כל הגיליונות ({n})")
+        self.pages_edit = QLineEdit("")
+        self.pages_edit.setPlaceholderText("1-3,5")
+        self.pages_edit.setToolTip(f"עמודים להדפסה מתוך {n}: טווח במקף (2-5), עמודים בודדים בפסיק (1,3,7), "
+                                   "או שילוב (1-3,6,9-12)")
+        self.pages_edit.setFixedWidth(96)
+        self.pages_edit.setAlignment(Qt.AlignCenter)
+        self.pages_edit.setLayoutDirection(Qt.LeftToRight)
+        rw = QWidget()
+        rl = QHBoxLayout(rw)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(6)
+        rl.addWidget(self.g_range, 1)
+        rl.addWidget(self.pages_edit)
+        field("מה להדפיס", rw)
+
+        # גיליון וצבע זה לצד זה
+        self.g_paper = combo(PAPERS)
+        self.g_color = combo(COLORS, {"bw": "קווים צבעוניים בהירים יודפסו כהים"})
+        pw = QWidget()
+        pg = QGridLayout(pw)
+        pg.setContentsMargins(0, 0, 0, 0)
+        pg.setHorizontalSpacing(10)
+        pg.setVerticalSpacing(4)
+        for c, (title, w) in enumerate((("גיליון", self.g_paper), ("צבע", self.g_color))):
+            lb = QLabel(title)
+            lb.setObjectName("fld")
+            pg.addWidget(lb, 0, c)
+            pg.addWidget(w, 1, c)
+        sl.addWidget(pw)
+        sl.addSpacing(12)
+
+        # קנ"מ הדפסה: רשימה קבועה + "קנ"מ אחר" עם שדה הקלדה
+        self.g_scale = _Combo()
+        for s in PRINT_SCALES:
+            self.g_scale.addItem(s, s)
+        self.g_scale.addItem("קנ\"מ אחר…", OTHER)
+        self.g_scale.setMaxVisibleItems(len(PRINT_SCALES) + 1)
+        self.g_scale.setToolTip("התאמה לגיליון – כל דף מוגדל או מוקטן למלוא הגיליון, וקנה המידה שמתקבל מוצג למעלה.\n"
+                                "קנ\"מ קבוע (למשל 1:100) – מודפס בגודל אמיתי לפי קנ\"מ השרטוט.")
+        self.scale_edit = QLineEdit("")
+        self.scale_edit.setPlaceholderText("1:75")
+        self.scale_edit.setFixedWidth(96)
+        self.scale_edit.setAlignment(Qt.AlignCenter)
+        self.scale_edit.setLayoutDirection(Qt.LeftToRight)
+        sw = QWidget()
+        swl = QHBoxLayout(sw)
+        swl.setContentsMargins(0, 0, 0, 0)
+        swl.setSpacing(6)
+        swl.addWidget(self.g_scale, 1)
+        swl.addWidget(self.scale_edit)
+        field("קנ\"מ הדפסה", sw)
+
         self.copies = QSpinBox()
         self.copies.setRange(1, 99)
-        self.copies.setFixedWidth(64)
+        self.copies.setFixedWidth(80)
         self.copies.setAlignment(Qt.AlignCenter)
+        self.copies.setToolTip("מספר עותקים (אפשר להקליד או לגלול)")
         self.copies.setButtonSymbols(QSpinBox.NoButtons)
-        self.copies.setToolTip("מספר עותקים")
-        row2.addWidget(self.copies)
-        row2.addSpacing(14)
-        self.info = QLabel("")
-        self.info.setObjectName("info")
-        row2.addWidget(self.info, 1)
-        cancel = QPushButton("ביטול")
-        cancel.setObjectName("plainBtn")
+        cw = QWidget()
+        cl = QHBoxLayout(cw)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.addWidget(self.copies)
+        cl.addStretch(1)
+        field("עותקים", cw)
+
+        sl.addStretch(1)
         self.ok = QPushButton("הדפסה")
         self.ok.setObjectName("primaryBtn")
         self.ok.setDefault(True)
         self.ok.setEnabled(bool(names))
-        row2.addWidget(cancel)
-        row2.addWidget(self.ok)
+        cancel = QPushButton("ביטול")
+        cancel.setObjectName("plainBtn")
+        bl = QHBoxLayout()
+        bl.setSpacing(8)
+        bl.addWidget(self.ok, 1)
+        bl.addWidget(cancel)
+        sl.addLayout(bl)
         cancel.clicked.connect(self.reject)
         self.ok.clicked.connect(self._print)
 
-        # תצוגה מקדימה
+        # ----- תצוגה מקדימה (משמאל): הגיליון על משטח אפור
+        canvas = QFrame()
+        canvas.setObjectName("canvas")
+        cv = QVBoxLayout(canvas)
+        cv.setContentsMargins(20, 20, 20, 12)
+        cv.setSpacing(10)
         self.pv = QLabel()
         self.pv.setAlignment(Qt.AlignCenter)
         self.pv.setMinimumSize(300, 300)
         self.pv.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.pv.setStyleSheet("background:#d9dde3; border:none; color:#5a6270;")
-        lay.addWidget(self.pv, 1)
+        self.pv.setStyleSheet("background: transparent; color:#5f6670; font-size:11pt;")
+        cv.addWidget(self.pv, 1)
         nav = QHBoxLayout()
-        self.prev_b = QPushButton("הקודם")
-        self.next_b = QPushButton("הבא")
+        self.prev_b = QPushButton("›")
+        self.next_b = QPushButton("‹")
+        self.prev_b.setToolTip("הגיליון הקודם")
+        self.next_b.setToolTip("הגיליון הבא")
         for b in (self.prev_b, self.next_b):
-            b.setObjectName("plainBtn")
+            b.setObjectName("navBtn")
         self.nav_lbl = QLabel("")
+        self.nav_lbl.setObjectName("navLbl")
         self.nav_lbl.setAlignment(Qt.AlignCenter)
-        self.nav_lbl.setMinimumWidth(120)
+        self.nav_lbl.setMinimumWidth(130)
         nav.addStretch(1)
         nav.addWidget(self.prev_b)
         nav.addWidget(self.nav_lbl)
         nav.addWidget(self.next_b)
         nav.addStretch(1)
-        lay.addLayout(nav)
+        cv.addLayout(nav)
+        root.addWidget(canvas, 1)
         self.prev_b.clicked.connect(lambda: self._go(-1))
         self.next_b.clicked.connect(lambda: self._go(1))
 
+        # ברירות מחדל בכל פתיחה: כל הגיליונות, A4, שחור-לבן, כל דף מותאם לגיליון
+        self._set_range("all")
+        self.g_paper.setCurrentIndex(self.g_paper.findData("A4"))
+        self.g_color.setCurrentIndex(self.g_color.findData("bw"))
+        self.g_scale.setCurrentIndex(0)
+
         self.timer = QTimer(self, singleShot=True, interval=60)
         self.timer.timeout.connect(self._render_preview)
-        for g in (self.g_paper, self.g_color):
+        for g in (self.g_paper, self.g_color, self.g_scale):
             g.currentIndexChanged.connect(lambda *_: self._changed())
-        self.g_scale.currentIndexChanged.connect(lambda *_: self._changed())
-        self.g_scale.lineEdit().editingFinished.connect(self._changed)
+        self.g_scale.activated.connect(self._scale_clicked)
+        self.scale_edit.textChanged.connect(lambda *_: self._changed())
+        self.pages_edit.textChanged.connect(lambda *_: self._changed())
         self.g_range.activated.connect(self._range_clicked)
         r = main.geometry()
         self.resize(int(r.width() * 0.92), int(r.height() * 0.92))
@@ -288,10 +484,11 @@ class PrintDialog(QDialog):
     def opts(self):
         def k(g):
             return g.currentData()
-        t = self.g_scale.currentText().strip()
+        t = self.scale_edit.text().strip() if self.g_scale.currentData() == OTHER else self.g_scale.currentData()
+        tgt = parse_scale(t) if t != FIT else None
         return {"range": k(self.g_range), "paper": k(self.g_paper), "color": k(self.g_color),
                 "printer": self.printer_box.currentText(), "copies": self.copies.value(),
-                "scale": t if parse_scale(t) else FIT, "target": parse_scale(t)}
+                "scale": t if tgt else FIT, "target": tgt}
 
     def jobs(self):
         v = self.view
@@ -313,6 +510,11 @@ class PrintDialog(QDialog):
         i = self.g_range.findData(key)
         if i >= 0:
             self.g_range.setCurrentIndex(i)
+
+    def _scale_clicked(self, idx):
+        if self.g_scale.itemData(idx) == OTHER:
+            self.scale_edit.setFocus()
+            self.scale_edit.selectAll()
 
     def _range_clicked(self, idx):
         if self.g_range.itemData(idx) == "window":
@@ -355,6 +557,7 @@ class PrintDialog(QDialog):
 
     def _changed(self):
         self.pages_edit.setVisible(self.g_range.currentData() == "pages")
+        self.scale_edit.setVisible(self.g_scale.currentData() == OTHER)
         self.sheet = 0
         self.timer.start()
 
@@ -381,11 +584,13 @@ class PrintDialog(QDialog):
             self.pv.setText("מקלידים עמודים להדפסה, למשל 1-3,5" if self.g_range.currentData() == "pages"
                             else "לא נבחר אזור להדפסה")
             self.info.setText("")
+            self.tb_value.setText("—")
+            self.tb_sub.setText("")
             return
         o = self.opts()
         pno, clip = jobs[self.sheet]
         wmm, hmm = sheet_mm(o["paper"], clip)
-        aw, ah = max(100, self.pv.width() - 30), max(100, self.pv.height() - 30)
+        aw, ah = max(100, self.pv.width() - 24), max(100, self.pv.height() - 24)
         res = min(aw / (wmm / 25.4), ah / (hmm / 25.4))
         key = (pno, tuple(clip), o["paper"], o["color"], round(res), self.view.overlay_version, o["target"])
         hit = self._cache.get(key)
@@ -410,12 +615,13 @@ class PrintDialog(QDialog):
             finally:
                 QApplication.restoreOverrideCursor()
         self.pv.setText("")
-        self.pv.setPixmap(hit[0])
-        self.info.setText(f"קנ\"מ בהדפסה \u202a1:{_fmt_scale(hit[1])}\u202c   |   "
-                          f"גיליון {o['paper']} {'לרוחב' if wmm > hmm else 'לאורך'}"
-                          + ("   |   השרטוט גדול מהגיליון בקנ\"מ הזה – יודפס החלק המרכזי"
-                             " (אפשר לבחור חלון או גיליון גדול יותר)" if hit[2] else ""))
-        self.info.setStyleSheet("color:#c8202f;" if hit[2] else "")
+        self.pv.setPixmap(_with_shadow(hit[0]))
+        self.tb_value.setText(f"1:{_fmt_scale(hit[1])}")
+        how = "מותאם לגיליון" if o["target"] is None else "קנ\"מ קבוע"
+        self.tb_sub.setText(f"{how}, גיליון {o['paper']} {'לרוחב' if wmm > hmm else 'לאורך'}\n"
+                            f"קנ\"מ השרטוט \u202a1:{_fmt_scale(self.view.scale_of(pno))}\u202c")
+        self.info.setText("השרטוט גדול מהגיליון בקנ\"מ הזה, ויודפס רק החלק המרכזי שלו. "
+                          "אפשר לבחור גיליון גדול יותר, קנ\"מ קטן יותר או חלון." if hit[2] else "")
 
     def _fname(self):
         return os.path.basename(self.view.path or "")
@@ -428,9 +634,7 @@ class PrintDialog(QDialog):
     def save(self):
         o = self.opts()
         st = QSettings(*brand.ORG)
-        for k in ("range", "paper", "color", "printer", "scale"):
-            st.setValue(f"pr_{k}", o[k])
-        st.setValue("pr_pages", self.pages_edit.text().strip())
+        st.setValue("pr_printer", o["printer"])      # שאר ההגדרות חוזרות לברירת המחדל בכל פתיחה
 
     def _print(self):
         jobs = self.jobs()

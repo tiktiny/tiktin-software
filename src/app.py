@@ -1186,6 +1186,7 @@ class PdfView(QAbstractScrollArea):
         if doc2.needs_pass:
             doc2.authenticate(self.pw or "")
         marks_store.strip_page(doc2, doc2[i])      # סימונים צרובים ייצרבו שוב בשמירה
+        marks_store.own_resources(doc2, doc2[i])   # שהמחיקה לא תסתיר גופנים ותמונות שהעמוד יורש
         result = fn(doc2[i])
         if not result:
             doc2.close()
@@ -4741,9 +4742,32 @@ class MainWindow(QMainWindow):
             loaded = marks_store.load(doc)
         except Exception:
             loaded = None
+        # קובץ שעמוד בו נהרס בשמירה בגרסה קודמת (גופנים ותמונות נעלמו) – מתקנים לעותק עבודה ומציגים אותו
+        src, repaired = None, False
+        try:
+            if marks_store.repair(doc):
+                import tempfile
+                import uuid
+                d = os.path.join(tempfile.gettempdir(), brand.TMP + "-work")
+                os.makedirs(d, exist_ok=True)
+                src = os.path.join(d, uuid.uuid4().hex + ".pdf")
+                doc.save(src)
+                doc.close()
+                doc = pymupdf.open(src)
+                if doc.needs_pass:
+                    doc.authenticate(pw or "")
+                repaired = True
+        except Exception:
+            src, repaired = None, False
+            try:
+                doc = pymupdf.open(path)
+                if doc.needs_pass:
+                    doc.authenticate(pw or "")
+            except Exception:
+                pass
         marks_store.hide_layer(doc)
         v = self.view
-        v.open_doc(doc, path, pw)
+        v.open_doc(doc, path, pw, src=src)
         if loaded:
             items, scales = loaded
             v.items = items
@@ -4753,6 +4777,11 @@ class MainWindow(QMainWindow):
             if n:
                 self.statusBar().showMessage(f"נטענו {n} סימונים מהקובץ — אפשר לגרור, לשנות ולמחוק אותם", 7000)
             v.viewport().update()
+        if repaired:
+            v.dirty = True
+            v.pages_changed = True
+            self.statusBar().showMessage("הקובץ נפגע בשמירה בגרסה קודמת (גופנים ותמונות חסרו) ותוקן — "
+                                         "לחצו \"שמירה\" כדי לשמור את התיקון בקובץ", 15000)
         # בפתיחת קובץ: הגלגלת גוללת, Ctrl+גלגלת מגדיל ומקטין
         v.wheel_zoom = False
         self._tab_title(v)
