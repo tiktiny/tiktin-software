@@ -72,6 +72,15 @@ def _fmt_scale(x):
     return f"{round(x):.0f}" if abs(x - round(x)) < 0.05 or x >= 100 else f"{x:.1f}"
 
 
+def fit_scale(paper, clip, S):
+    """קנה המידה שיתקבל בהדפסה אם הדף יותאם לגיליון (אותו חישוב כמו draw_sheet, בלי לצייר)."""
+    wmm, hmm = sheet_mm(paper, clip)
+    aw = (wmm - 2 * MARGIN_MM) / 25.4 * 72.0
+    ah = (hmm - 2 * MARGIN_MM - FOOTER_MM) / 25.4 * 72.0
+    ratio = min(aw / clip.width, ah / clip.height)
+    return S / ratio
+
+
 def sheet_mm(paper, clip):
     w, h = PAPER_MM[paper]
     return (h, w) if clip.width > clip.height else (w, h)
@@ -163,6 +172,10 @@ QPushButton#navBtn:hover { background: #f2f4f7; }
 QPushButton#navBtn:disabled { color: #b3b8bf; border-color: #dfe2e6; }
 QPushButton#primaryBtn { min-height: 38px; font-size: 11pt; }
 QPushButton#plainBtn { min-height: 38px; }
+QPushButton#fitBtn { background: #ffffff; color: #1f2328; border: 1px solid #c4c9d0; border-radius: 4px;
+                     min-height: 44px; padding: 2px 12px; font-size: 10pt; text-align: right; }
+QPushButton#fitBtn:hover { background: #f4f5f7; border-color: #9aa1ab; }
+QPushButton#fitBtn:checked { background: #fdeef0; color: #a31724; border: 2px solid #c8202f; font-weight: 600; }
 QComboBox, QLineEdit, QSpinBox { min-height: 32px; max-height: 32px; padding: 0 8px; }
 """
 
@@ -393,13 +406,27 @@ class PrintDialog(QDialog):
         self.scale_edit.setFixedWidth(96)
         self.scale_edit.setAlignment(Qt.AlignCenter)
         self.scale_edit.setLayoutDirection(Qt.LeftToRight)
+        # כפתור בולט: התאמה לגיליון, ובו קנה המידה שיתקבל (מתעדכן לפי הגיליון והדף)
+        self.fit_btn = QPushButton("התאמה לגיליון")
+        self.fit_btn.setObjectName("fitBtn")
+        self.fit_btn.setCheckable(True)
+        self.fit_btn.setCursor(Qt.PointingHandCursor)
+        self.fit_btn.setToolTip("כל דף מוגדל או מוקטן למלוא הגיליון. בכפתור רשום איזה קנה מידה יתקבל בהדפסה.")
+        self.fit_btn.clicked.connect(lambda: (self.g_scale.setCurrentIndex(0), self.fit_btn.setChecked(True)))
         sw = QWidget()
         swl = QHBoxLayout(sw)
         swl.setContentsMargins(0, 0, 0, 0)
         swl.setSpacing(6)
         swl.addWidget(self.g_scale, 1)
         swl.addWidget(self.scale_edit)
-        field("קנ\"מ הדפסה", sw)
+        lb = QLabel("קנ\"מ הדפסה")
+        lb.setObjectName("fld")
+        sl.addWidget(lb)
+        sl.addSpacing(4)
+        sl.addWidget(self.fit_btn)
+        sl.addSpacing(6)
+        sl.addWidget(sw)
+        sl.addSpacing(12)
 
         self.copies = QSpinBox()
         self.copies.setRange(1, 99)
@@ -558,6 +585,7 @@ class PrintDialog(QDialog):
     def _changed(self):
         self.pages_edit.setVisible(self.g_range.currentData() == "pages")
         self.scale_edit.setVisible(self.g_scale.currentData() == OTHER)
+        self.fit_btn.setChecked(self.g_scale.currentData() == FIT)
         self.sheet = 0
         self.timer.start()
 
@@ -586,9 +614,14 @@ class PrintDialog(QDialog):
             self.info.setText("")
             self.tb_value.setText("—")
             self.tb_sub.setText("")
+            self.fit_btn.setText("התאמה לגיליון")
+            self.g_scale.setItemText(0, FIT)
             return
         o = self.opts()
         pno, clip = jobs[self.sheet]
+        fs = f"1:{_fmt_scale(fit_scale(o['paper'], clip, self.view.scale_of(pno)))}"
+        self.fit_btn.setText(f"התאמה לגיליון {o['paper']}\nיתקבל \u202a{fs}\u202c")
+        self.g_scale.setItemText(0, f"{FIT}  (\u202a{fs}\u202c)")
         wmm, hmm = sheet_mm(o["paper"], clip)
         aw, ah = max(100, self.pv.width() - 24), max(100, self.pv.height() - 24)
         res = min(aw / (wmm / 25.4), ah / (hmm / 25.4))
