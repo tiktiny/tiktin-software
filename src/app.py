@@ -36,6 +36,7 @@ from scale_detect import analyzer_main
 from snap_worker import snap_main
 from cliptray import ClipTray, TRAY_STYLE
 import marks_store
+import mail_share
 from ribbon import RibbonButton, RIBBON_STYLE
 
 APP_NAME = brand.APP_NAME
@@ -3503,6 +3504,9 @@ class MainWindow(QMainWindow):
                   "שומר את התוספות ואת מחיקת העמודים בתוך הקובץ הפתוח", "Ctrl+S")
         self._act(fm, "שמירה בשם...", self.save_as, "שמירה כקובץ PDF חדש, והקובץ המקורי נשאר כמו שהוא",
                   "Ctrl+Shift+S")
+        self._build_save_loc_menu(fm)
+        fm.addSeparator()
+        self._build_share_menu(fm)
         fm.addSeparator()
         self._act(fm, "מחיקת עמודים...", self.delete_pages_dialog,
                   "מחיקת העמוד הנוכחי או טווח עמודים. אפשר לבטל עד השמירה")
@@ -4325,13 +4329,197 @@ class MainWindow(QMainWindow):
         v = self.view
         if not v.sizes:
             return False
-        base, _ = os.path.splitext(v.path)
+        base = os.path.splitext(os.path.basename(v.path))[0]
         suffix = " - מעודכן.pdf" if self._has_changes() else " - עותק.pdf"   # גם בלי שינויים: שמירת עותק בשם אחר
-        target, _ = QFileDialog.getSaveFileName(self, "שמירה בשם", base + suffix,
+        target, _ = QFileDialog.getSaveFileName(self, "שמירה בשם", os.path.join(self._save_dir(), base + suffix),
                                                 "קובצי PDF (*.pdf)")
         if not target:
             return False
-        return self._save_to(target)
+        if not target.lower().endswith(".pdf"):
+            target += ".pdf"
+        ok = self._save_to(target)
+        if ok:
+            self.settings.setValue("save_last_dir", os.path.dirname(os.path.abspath(target)))
+        return ok
+
+    # ----- מקום שמירה: ליד הקובץ המקורי / תיקייה קבועה / המקום האחרון ששמרתי בו
+    SAVE_LOCS = (("orig", "ליד הקובץ המקורי"),
+                 ("fixed", "תמיד בתיקייה קבועה"),
+                 ("last", "במקום האחרון ששמרתי בו"))
+
+    def _save_dir(self):
+        """התיקייה שבה נפתח חלון "שמירה בשם", לפי מה שהמשתמש בחר."""
+        v = self.view
+        here = os.path.dirname(os.path.abspath(v.path)) if v.path else ""
+        loc = self.settings.value("save_loc", "orig")
+        fixed = self.settings.value("save_fixed_dir", "")
+        last = self.settings.value("save_last_dir", "")
+        docs = os.path.join(os.path.expanduser("~"), "Documents")
+        if loc == "fixed" and fixed and os.path.isdir(fixed):
+            return fixed
+        if loc == "last" and last and os.path.isdir(last):
+            return last
+        # קובץ שנפתח ממייל יושב בתיקייה זמנית – לא מציעים לשמור שם
+        if here and not mail_share.in_temp(v.path):
+            return here
+        for d in (last, fixed, docs):
+            if d and os.path.isdir(d):
+                return d
+        return here
+
+    def _build_save_loc_menu(self, fm):
+        from PySide6.QtGui import QActionGroup
+        m = fm.addMenu("מקום שמירה")
+        m.setLayoutDirection(Qt.RightToLeft)
+        m.setToolTipsVisible(True)
+        m.setToolTip("באיזו תיקייה ייפתח חלון \"שמירה בשם\"")
+        g = QActionGroup(m)
+        g.setExclusive(True)
+        self._loc_acts = {}
+        for key, text in self.SAVE_LOCS:
+            a = m.addAction(text)
+            a.setCheckable(True)
+            g.addAction(a)
+            a.triggered.connect(lambda _=False, k=key: self._set_save_loc(k))
+            self._loc_acts[key] = a
+        m.addSeparator()
+        self._act(m, "בחירת התיקייה הקבועה...", lambda: self._set_save_loc("fixed", pick=True))
+        m.aboutToShow.connect(self._sync_save_loc)
+        self._sync_save_loc()
+
+    def _sync_save_loc(self):
+        loc = self.settings.value("save_loc", "orig")
+        fixed = self.settings.value("save_fixed_dir", "")
+        last = self.settings.value("save_last_dir", "")
+        for key, text in self.SAVE_LOCS:
+            a = self._loc_acts[key]
+            a.setChecked(key == loc)
+            if key == "fixed":
+                a.setText(text + (f":  {fixed}" if fixed else "..."))
+            elif key == "last":
+                a.setText(text + (f":  {last}" if last else ""))
+
+    def _set_save_loc(self, key, pick=False):
+        if key == "fixed":
+            cur = self.settings.value("save_fixed_dir", "")
+            if pick or not (cur and os.path.isdir(cur)):
+                d = QFileDialog.getExistingDirectory(self, "בחירת תיקייה קבועה לשמירה",
+                                                     cur or self.settings.value("save_last_dir", ""))
+                if not d:
+                    self._sync_save_loc()
+                    return
+                self.settings.setValue("save_fixed_dir", d)
+        self.settings.setValue("save_loc", key)
+        self._sync_save_loc()
+        names = dict(self.SAVE_LOCS)
+        self.statusBar().showMessage("מקום שמירה: " + names[key], 5000)
+
+    # ----- שיתוף במייל (אאוטלוק)
+    def _build_share_menu(self, fm):
+        m = fm.addMenu("שיתוף")
+        m.setLayoutDirection(Qt.RightToLeft)
+        m.setToolTipsVisible(True)
+        self._act(m, "שליחה במייל...", self.share_mail,
+                  "נפתח מייל חדש באאוטלוק והקובץ מצורף אליו, כולל השינויים שעוד לא נשמרו")
+        m.addSeparator()
+        self._reply_act = self._act(m, "תשובה לשולח עם הקובץ", lambda: self.share_reply(False),
+                                    "לקובץ שנפתח מתוך מייל: נפתחת תשובה לאותו מייל והקובץ המעודכן מצורף")
+        self._reply_all_act = self._act(m, "תשובה לכולם עם הקובץ", lambda: self.share_reply(True),
+                                        "כמו תשובה לשולח, אבל לכל מי שהיה במייל")
+        m.aboutToShow.connect(self._sync_share_menu)
+
+    def _sync_share_menu(self):
+        src = getattr(self.view, "mail_src", None)
+        ok = bool(src and src.get("id"))
+        for a in (self._reply_act, self._reply_all_act):
+            a.setEnabled(ok)
+        if ok and src.get("sender"):
+            self._reply_act.setText(f"תשובה ל{src['sender']} עם הקובץ")
+        else:
+            self._reply_act.setText("תשובה לשולח עם הקובץ")
+        if not ok:
+            why = ("מחפש את המייל המקורי באאוטלוק..." if src and src.get("searching")
+                   else "זמין רק לקובץ שנפתח מתוך מייל באאוטלוק")
+            for a in (self._reply_act, self._reply_all_act):
+                a.setToolTip(why)
+
+    def _write_pdf(self, target):
+        """כותב את המצב הנוכחי (כולל סימונים ומחיקת עמודים) לקובץ PDF."""
+        v = self.view
+        if v.editor:
+            v.finish_text_edit()
+        doc2 = pymupdf.open(v.src)
+        if doc2.needs_pass:
+            doc2.authenticate(v.pw or "")
+        scales = {i: v.scale_of(i) for i, items in v.items.items() if items}
+        marks_store.save(doc2, v.items, scales)
+        # garbage=3: מאחד גופנים ותמונות כפולים, כך שהקובץ לא גדל משמירה לשמירה
+        doc2.save(target, garbage=3, deflate=True)
+        doc2.close()
+
+    def _mail_file(self):
+        """עותק לצירוף: הקובץ כמו שהוא עכשיו (גם שינויים שלא נשמרו), בשם הקובץ."""
+        v = self.view
+        name = os.path.basename(v.path)
+        if mail_share.from_outlook(v.path):
+            # אאוטלוק מוסיף לשם " (2)" כשהקובץ נפתח שוב – מחזירים לשם המקורי
+            import re
+            b, e = os.path.splitext(name)
+            name = re.sub(r"\s*\(\d+\)$", "", b) + e
+        target = mail_share.mail_copy_path(name)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            self._write_pdf(target)
+        except Exception as e:
+            QApplication.restoreOverrideCursor()
+            self.statusBar().showMessage(f"לא הצלחתי להכין את הקובץ לצירוף: {e}", 9000)
+            return None
+        QApplication.restoreOverrideCursor()
+        return target
+
+    def _mail_done(self, ok, err, what):
+        if ok:
+            self.statusBar().showMessage(f"{what} נפתח באאוטלוק עם הקובץ מצורף", 8000)
+        else:
+            self.statusBar().showMessage("אאוטלוק לא נפתח" + (f": {err}" if err else "") +
+                                         " – בודקים שאאוטלוק מותקן ופתוח ומנסים שוב", 12000)
+
+    def share_mail(self):
+        v = self.view
+        if not self._need_doc():
+            return
+        f = self._mail_file()
+        if not f:
+            return
+        self.statusBar().showMessage("פותח מייל חדש באאוטלוק...", 8000)
+        subj = os.path.splitext(os.path.basename(f))[0]
+        mail_share.new_mail(f, subj, lambda ok, err: self._mail_done(ok, err, "מייל חדש"))
+
+    def share_reply(self, all_):
+        v = self.view
+        src = getattr(v, "mail_src", None)
+        if not self._need_doc() or not (src and src.get("id")):
+            return
+        f = self._mail_file()
+        if not f:
+            return
+        self.statusBar().showMessage("פותח תשובה למייל באאוטלוק...", 8000)
+        mail_share.reply(src["id"], f, all_, lambda ok, err: self._mail_done(ok, err, "התשובה"))
+
+    def _find_mail_src(self, v, path):
+        """קובץ שנפתח ממייל: מחפשים ברקע את המייל באאוטלוק כדי שאפשר יהיה לענות עם הקובץ."""
+        v.mail_src = {"searching": True}
+
+        def done(eid, sender, subject):
+            if eid:
+                v.mail_src = {"id": eid, "sender": sender, "subject": subject}
+                if v is self.view:
+                    self.statusBar().showMessage(
+                        f"הקובץ נפתח ממייל של {sender}. אחרי השינויים: קובץ ← שיתוף ← תשובה ל{sender} עם הקובץ",
+                        15000)
+            else:
+                v.mail_src = None
+        mail_share.find_source(path, done)
 
     def save_changes(self):
         """שמירה לתוך הקובץ הפתוח עצמו."""
@@ -4343,6 +4531,10 @@ class MainWindow(QMainWindow):
         if not self._has_changes():
             self.statusBar().showMessage("אין שינויים לשמירה", 4000)
             return False
+        if mail_share.in_temp(v.path):
+            # קובץ מצורף שנפתח ממייל יושב בתיקייה זמנית שנמחקת – שומרים בתיקייה אמיתית
+            self.statusBar().showMessage("הקובץ נפתח ממייל ויושב בתיקייה זמנית – בוחרים איפה לשמור אותו", 8000)
+            return self.save_as()
         if not self.settings.value("save_same_ok", False, type=bool):
             box = QMessageBox(self)
             box.setWindowTitle(APP_NAME)
@@ -4372,14 +4564,7 @@ class MainWindow(QMainWindow):
         tmp = target + ".tmp" if same else target
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            doc2 = pymupdf.open(v.src)
-            if doc2.needs_pass:
-                doc2.authenticate(v.pw or "")
-            scales = {i: v.scale_of(i) for i, items in v.items.items() if items}
-            marks_store.save(doc2, v.items, scales)
-            # garbage=3: מאחד גופנים ותמונות כפולים, כך שהקובץ לא גדל משמירה לשמירה
-            doc2.save(tmp, garbage=3, deflate=True)
-            doc2.close()
+            self._write_pdf(tmp)
             if same:
                 v.pool.close_docs()
                 v.analyzer.close_doc()
@@ -4514,7 +4699,7 @@ class MainWindow(QMainWindow):
         pages = self._parse_pages(txt, n)
         if not pages:
             return
-        base, _ = os.path.splitext(v.path)
+        base = os.path.join(self._save_dir(), os.path.splitext(os.path.basename(v.path))[0])
         label = txt.strip().replace(" ", "").replace(",", ", ")
         sugg = f"{base} - עמודים {label}.pdf"
         target, _ = QFileDialog.getSaveFileName(self, "שמירת עמודים נבחרים כקובץ חדש", sugg, "קובצי PDF (*.pdf)")
@@ -4544,6 +4729,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_NAME, f"השמירה נכשלה:\n{e}")
             return
         QApplication.restoreOverrideCursor()
+        self.settings.setValue("save_last_dir", os.path.dirname(os.path.abspath(target)))
         self.open_path(target)
         self.statusBar().showMessage(f"נשמר קובץ חדש עם {len(pages)} עמודים: {os.path.basename(target)}", 9000)
 
@@ -4782,6 +4968,14 @@ class MainWindow(QMainWindow):
             v.pages_changed = True
             self.statusBar().showMessage("הקובץ נפגע בשמירה בגרסה קודמת (גופנים ותמונות חסרו) ותוקן — "
                                          "לחצו \"שמירה\" כדי לשמור את התיקון בקובץ", 15000)
+        # קובץ חדש בכרטיסייה: אם נפתח מתוך מייל באאוטלוק – מוצאים את המייל ברקע (לתשובה עם הקובץ)
+        if ask:
+            v.mail_src = None
+            try:
+                if mail_share.from_outlook(path):
+                    self._find_mail_src(v, path)
+            except Exception:
+                v.mail_src = None
         # בפתיחת קובץ: הגלגלת גוללת, Ctrl+גלגלת מגדיל ומקטין
         v.wheel_zoom = False
         self._tab_title(v)
@@ -4860,6 +5054,7 @@ QStatusBar {{ background: #ffffff; color: {ACCENT}; font-size: 10pt; }}
 QProgressDialog {{ background: #ffffff; }}
 QLabel#ver {{ color: #7a828e; font-size: 9pt; }}
 QToolTip {{ background: #ffffff; color: #1f2630; border: 1px solid #cfd4db; }}
+QMenu::item:disabled {{ color: #a3a9b1; }}
 QScrollBar:vertical {{ background: {CANVAS_BG.name()}; width: 12px; }}
 QScrollBar:horizontal {{ background: {CANVAS_BG.name()}; height: 12px; }}
 QScrollBar::handle {{ background: #a9b0ba; border-radius: 5px; min-height: 30px; min-width: 30px; margin: 2px; }}
