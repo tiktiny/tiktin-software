@@ -4,7 +4,7 @@
 # החיפוש לא תלוי באותיות גדולות/קטנות, ורווחים בחיפוש מתאימים לכל רווח בין מילים.
 # התוצאות במערכת התצוגה של העמוד (אחרי סיבוב), מוכנות לציור.
 import re
-import pymupdf
+# מנוע ה-PDF נטען רק בחיפוש הראשון, כדי לא לעכב את עליית התוכנה
 
 
 def compile_pattern(text):
@@ -51,6 +51,7 @@ def page_hits(page, rx):
             r = None
             for (s, e), w in zip(spans, ws):
                 if s < b and e > a:
+                    import pymupdf
                     wr = pymupdf.Rect(w[:4])
                     r = wr if r is None else r | wr
             if r is not None:
@@ -96,7 +97,7 @@ class FindBar(QToolBar):
         sp = QWidget()
         sp.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.addWidget(sp)
-        self._tb("✕", "סגירת החיפוש (Esc)", self.close_bar)
+        self._tb("×", "סגירת החיפוש (Esc)", self.close_bar)
         self.debounce = QTimer(self, singleShot=True, interval=350)
         self.debounce.timeout.connect(self.start)
         self.edit.textChanged.connect(lambda *_: self.debounce.start())

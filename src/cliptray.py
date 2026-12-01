@@ -56,7 +56,7 @@ class ClipItem(QFrame):
         self.title.setObjectName("clipTitle")
         top.addWidget(self.title, 1)
         x = QToolButton()
-        x.setText("✕")
+        x.setText("×")
         x.setObjectName("clipX")
         x.setToolTip("הסרה מהמגש")
         x.clicked.connect(lambda: self.removed.emit(self))

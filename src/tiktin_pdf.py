@@ -14,13 +14,20 @@ if __name__ == "__main__":
     except Exception:
         pass
 
-    def _preload():
-        # מנוע ה-PDF נטען ברקע במקביל לטעינת הממשק — קיצור זמן העלייה
-        try:
-            import pymupdf  # noqa: F401
-        except Exception:
-            pass
-
-    threading.Thread(target=_preload, daemon=True).start()
+    # תהליך הציור הראשון מתחיל לעלות כבר עכשיו, במקביל לטעינת הממשק – עד שהחלון מופיע הוא מוכן
+    try:
+        import prestart
+        prestart.start()
+    except Exception:
+        pass
+    if any(not a.startswith("-") for a in sys.argv[1:]):
+        # נפתחים עם קובץ: מנוע ה-PDF נטען ברקע במקביל לטעינת הממשק, והקובץ מוצג מוקדם יותר.
+        # בלי קובץ – המנוע נטען רק אחרי שהחלון כבר מוצג.
+        def _preload():
+            try:
+                import pymupdf  # noqa: F401
+            except Exception:
+                pass
+        threading.Thread(target=_preload, daemon=True).start()
     from app import main
     sys.exit(main())

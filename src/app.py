@@ -7,7 +7,18 @@ import multiprocessing as mp
 from multiprocessing.connection import wait
 from collections import OrderedDict
 
-import pymupdf
+
+
+class _LazyPdf:
+    """מנוע ה-PDF נטען רק בשימוש הראשון (פתיחת קובץ) – החלון עולה בלי לחכות לו."""
+    def __getattr__(self, name):
+        import pymupdf as m
+        m.TOOLS.set_graphics_min_line_width(1.0)   # קווים דקים כהים וברורים (גם בהדפסה)
+        globals()["pymupdf"] = m
+        return getattr(m, name)
+
+
+pymupdf = _LazyPdf()
 from PySide6.QtCore import (Qt, QTimer, QThread, Signal, QObject, QRectF,
                             QPointF, QSettings, QSize, QEvent)
 from PySide6.QtGui import (QPainter, QImage, QPixmap, QColor, QIcon, QKeySequence, QTextCursor,
@@ -82,13 +93,26 @@ class RenderPool(QObject):
         self.procs, self.job_conns, res_conns = [], [], []
         self._ctx = mp.get_context("spawn")
         self._child_ends = []     # (jr, rw) של תהליכים שעוד לא הופעלו
+        pre = None
+        try:      # תהליך ציור שהופעל כבר בתחילת העלייה (prestart) – משתמשים בו כתהליך הראשון
+            import prestart
+            pre = prestart.take()
+        except Exception:
+            pre = None
         for i in range(n):
+            if i == 0 and pre:
+                p, jw, rr = pre
+                self.procs.append(p)
+                self._child_ends.append(None)
+                self.job_conns.append(jw)
+                res_conns.append(rr)
+                continue
             jr, jw = self._ctx.Pipe(duplex=False)
             rr, rw = self._ctx.Pipe(duplex=False)
             self._child_ends.append((jr, rw))
             self.job_conns.append(jw)
             res_conns.append(rr)
-        self._started = 0
+        self._started = 1 if pre else 0
         self._spawning = False
         self.idle = set()
         self.inflight = {}        # wid -> jobid
@@ -845,14 +869,23 @@ class PdfView(QAbstractScrollArea):
             f.setPointSizeF(9.5)
             p.setFont(f)
             fm = p.fontMetrics()
-            txt = b[0] if brand.COMMERCIAL else b[0] + "  ✎"
-            w = fm.horizontalAdvance(txt) + 18
+            # סמל העיפרון מצויר בקווים: תו "עיפרון" לא קיים בגופן הרגיל, וחיפוש גופן חלופי מעכב את הציור הראשון
+            pencil = not brand.COMMERCIAL
+            txt = b[0]
+            w = fm.horizontalAdvance(txt) + 18 + (18 if pencil else 0)
             rr = QRectF(self.viewport().width() - w - 10, 8, w, fm.height() + 8)
             p.setPen(QColor("#c8202f") if self._over_badge and not brand.COMMERCIAL else QColor("#cfd4db"))
             p.setBrush(QColor(255, 255, 255, 235))
             p.drawRoundedRect(rr, 4, 4)
             p.setPen(QColor(b[1]))
-            p.drawText(rr, Qt.AlignCenter, txt)
+            p.drawText(rr.adjusted(18, 0, 0, 0) if pencil else rr, Qt.AlignCenter, txt)
+            if pencil:
+                x0, yc = rr.x() + 9, rr.center().y()
+                p.setRenderHint(QPainter.Antialiasing, True)
+                p.setPen(QPen(QColor(b[1]), 2.6, Qt.SolidLine, Qt.FlatCap))
+                p.drawLine(QPointF(x0 + 3, yc + 2), QPointF(x0 + 9, yc - 4))
+                p.setPen(QPen(QColor(b[1]), 1.1))
+                p.drawLine(QPointF(x0, yc + 5), QPointF(x0 + 2.4, yc + 2.6))
             self._badge_rect = rr
         p.end()
 
@@ -1022,9 +1055,9 @@ class PdfView(QAbstractScrollArea):
             return None
         d, t = r.get("dims"), r.get("text")
         if d and t and d != t:
-            return f"קנ\"מ 1:{d} ✓ לפי המידות (בכיתוב 1:{t})", "#c8202f"
+            return f"קנ\"מ 1:{d} √ לפי המידות (בכיתוב 1:{t})", "#c8202f"
         if d:
-            return f"קנ\"מ 1:{d} ✓ אומת מול המידות", "#1a7f37"
+            return f"קנ\"מ 1:{d} √ אומת מול המידות", "#1a7f37"
         if t:
             return f"קנ\"מ 1:{t} לפי הכיתוב — לא אומת", "#9a6700"
         return "קנ\"מ לא זוהה — מומלץ לכייל", "#9a6700"
@@ -3300,7 +3333,7 @@ class MainWindow(QMainWindow):
 
         def paint_stamp():
             have = bool(QSettings(*brand.ORG).value("green_stamp", ""))
-            stamp_lbl.setText("✓ חותמת שמורה במחשב הזה" if have else "לא נטענה חותמת")
+            stamp_lbl.setText("√ חותמת שמורה במחשב הזה" if have else "לא נטענה חותמת")
             stamp_lbl.setStyleSheet("color:#1a7f37" if have else "color:#c8202f")
             stamp_btn.setText("החלפה…" if have else "טעינת חותמת…")
         stamp_btn.clicked.connect(lambda: (self._green_load_stamp(force=True), paint_stamp()))
@@ -3439,7 +3472,7 @@ class MainWindow(QMainWindow):
         return m
 
     def _menu_btn(self, text, tip, menu, checkable=False):
-        b = RibbonButton(self.LABELS.get(text, text) + " ▾", tip, self.ICONS.get(text))
+        b = RibbonButton(self.LABELS.get(text, text) + " ▼", tip, self.ICONS.get(text))
         b.setCheckable(checkable)
         b.setPopupMode(QToolButton.InstantPopup)
         b.setMenu(menu)
@@ -3684,8 +3717,8 @@ class MainWindow(QMainWindow):
         for scope, title in (("page", "העמוד הנוכחי"), ("all", "כל העמודים")):
             sm = rm.addMenu(title)
             for mode, cw, text, tip in (
-                    ("rot", True, "↻ 90° עם כיוון השעון", "רבע סיבוב ימינה"),
-                    ("rot", False, "↺ 90° נגד כיוון השעון", "רבע סיבוב שמאלה"),
+                    ("rot", True, "90° עם כיוון השעון", "רבע סיבוב ימינה"),
+                    ("rot", False, "90° נגד כיוון השעון", "רבע סיבוב שמאלה"),
                     ("180", True, "היפוך 180°", "הופך עמוד שעומד הפוך"),
                     (None, None, None, None),
                     ("portrait", True, "לאורך", "העמוד יעמוד לאורך, והטקסט בשרטוט ישר וקריא"),
@@ -4243,7 +4276,7 @@ class MainWindow(QMainWindow):
         from cliptray import image_mime
         QApplication.clipboard().setMimeData(image_mime(c["img"]))
         self.tray.add(c)
-        self.statusBar().showMessage("✓ הקטע הועתק כתמונה — מדביקים (Ctrl+V) בגוף המייל, בוורד או בוואטסאפ. "
+        self.statusBar().showMessage("√ הקטע הועתק כתמונה — מדביקים (Ctrl+V) בגוף המייל, בוורד או בוואטסאפ. "
                                      "כקובץ PDF: גוררים את הקטע מהמגש בפינה, או לחצן ימני עליו ← העתקה כקובץ PDF", 12000)
 
     def _make_clip(self, i, clip):
@@ -4275,7 +4308,7 @@ class MainWindow(QMainWindow):
         one.close()
         out.close()
         return {"pdf": path, "img": img, "name": name,
-                "label": f"✓ נקלט · עמוד {i + 1}"}
+                "label": f"√ נקלט · עמוד {i + 1}"}
 
     def _on_tool(self, tool):
         add = tool in ("hole", "pen", "erase", "text", "trafo", "shape", "mark", "stamp")
@@ -4775,7 +4808,7 @@ class MainWindow(QMainWindow):
             QApplication.restoreOverrideCursor()
         k = len(pages)
         self.statusBar().showMessage(
-            f"נמחקו {k} עמודים. ביטול פעולה (↶) מחזיר אותם; הקובץ עצמו משתנה רק ב\"שמירת שינויים\"", 9000)
+            f"נמחקו {k} עמודים. ביטול פעולה מחזיר אותם; הקובץ עצמו משתנה רק ב\"שמירת שינויים\"", 9000)
 
     def _confirm_discard(self):
         if not self.view.dirty or not self._has_changes():
@@ -5104,7 +5137,6 @@ def main():
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(brand.APP_ID)
         except Exception:
             pass
-    pymupdf.TOOLS.set_graphics_min_line_width(1.0)   # קווים דקים כהים וברורים (גם בהדפסה)
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setStyle("Fusion")
@@ -5124,6 +5156,16 @@ def main():
     # יוצג מיד; שאר התהליכים עולים רק אחרי שהוא מוכן, והחלון לא מחכה לאף אחד מהם
     pool = RenderPool(n, autostart=False)
     pool.start()
+    # רישום משתמש (גרסת המשרד): מי שכבר אושר ממשיך מיד, בלי פנייה לרשת. אחרת נפתח חלון הרישום
+    if not brand.COMMERCIAL:
+        try:
+            import reg
+            if not reg.ensure(VERSION, LOGO_B64):
+                pool.shutdown()
+                return 0
+            reg.recheck_later(VERSION)
+        except Exception:
+            pass
     win = MainWindow(pool)
     win.show()
     try:   # דיווח שימוש אנונימי לדוח היומי (ברקע, אחרי שהחלון כבר פתוח)
@@ -5137,6 +5179,12 @@ def main():
     args = [a for a in sys.argv[1:] if not a.startswith("-")]
     if args:
         QTimer.singleShot(0, lambda: [win.open_path(a) for a in args])
+    else:
+        # בלי קובץ: מנוע ה-PDF נטען ברקע אחרי שהחלון כבר מוצג, כך שהפתיחה הראשונה תהיה מיידית
+        def _warm():
+            import threading
+            threading.Thread(target=lambda: pymupdf.TOOLS, daemon=True).start()
+        QTimer.singleShot(400, _warm)
     # מכאן והלאה: הפעלה נוספת של התוכנה על קובץ שולחת אותו לחלון הזה, והוא נפתח ככרטיסייה
     try:
         import single
