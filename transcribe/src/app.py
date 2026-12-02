@@ -221,6 +221,10 @@ class MainWindow(QMainWindow):
         self.auto_zoom.setChecked(bool(self.settings.get("auto_zoom")))
         self.auto_zoom.toggled.connect(self.set_auto_zoom)
         rl.addWidget(self.auto_zoom)
+        self.fast_mode = QCheckBox("תמלול מהיר (מסתיים מהר יותר, עם קצת יותר טעויות)")
+        self.fast_mode.setChecked(bool(self.settings.get("fast")))
+        self.fast_mode.toggled.connect(self.set_fast_mode)
+        rl.addWidget(self.fast_mode)
 
         self.status = QLabel("מוכן.")
         self.status.setWordWrap(True)
@@ -338,8 +342,9 @@ class MainWindow(QMainWindow):
     def pick_file(self):
         if self.busy or self.tracks:
             return
+        os.makedirs(OUTPUT_ROOT, exist_ok=True)
         path, _ = QFileDialog.getOpenFileName(
-            self, "בחירת קובץ הקלטה", "",
+            self, "בחירת קובץ הקלטה", OUTPUT_ROOT,    # נפתח בתיקיית התמלולים וההקלטות של התוכנה
             "קובצי קול ווידאו (*.wav *.mp3 *.m4a *.mp4 *.mkv *.ogg *.flac *.wma *.aac *.webm);;כל הקבצים (*.*)")
         if not path:
             return
@@ -371,7 +376,8 @@ class MainWindow(QMainWindow):
                 left = int(elapsed / fraction * (1 - fraction) / 60) + 1
                 self.events.put(("status", "מתמלל... %d%% (נשארו בערך %d דקות)" % (fraction * 100, left)))
 
-        segments = transcriber.transcribe(audio_path, MODEL_DIR, on_progress, on_status)
+        segments = transcriber.transcribe(audio_path, MODEL_DIR, on_progress, on_status,
+                                          fast=bool(self.settings.get("fast")))
         sections = transcriber.to_sections(segments, topics.load_keywords(DATA_DIR))
         text = transcriber.to_text(sections, title)
         with open(out_path, "w", encoding="utf-8-sig", newline="") as f:
@@ -436,6 +442,10 @@ class MainWindow(QMainWindow):
             self.status.setText("פותח את ZOOM...")
         else:
             self.status.setText("לא נמצאה תוכנת ZOOM במחשב הזה.")
+
+    def set_fast_mode(self, checked):
+        self.settings["fast"] = bool(checked)
+        save_settings(self.settings)
 
     def set_auto_zoom(self, checked):
         self.settings["auto_zoom"] = bool(checked)
@@ -572,6 +582,7 @@ def selftest():
         recorder.mix([(paths[0], 0.0, "mic"), (paths[1], 0.1, "loopback")], mixed)
         segments = transcriber.transcribe(mixed, os.path.join(folder, "model"),
                                           lambda f: None, lambda t: print("status:", t.encode("ascii", "replace")))
+        transcriber.transcribe(mixed, os.path.join(folder, "model"), lambda f: None, lambda t: None, fast=True)
         text = transcriber.to_text(transcriber.to_sections(segments, topics.load_keywords(DATA_DIR)), "בדיקה")
         print("full test ok, segments:", len(segments), "chars:", len(text))
     print("selftest ok", VERSION, "model bytes", size)

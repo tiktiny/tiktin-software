@@ -72,7 +72,8 @@ def _attempts():
     return options
 
 
-def transcribe(path, model_dir, on_progress=lambda fraction: None, on_status=lambda text: None):
+def transcribe(path, model_dir, on_progress=lambda fraction: None, on_status=lambda text: None,
+               fast=False):
     """מחזיר רשימה של (התחלה, סוף, טקסט). מנסה כרטיס מסך, ואם נכשל – מעבד רגיל."""
     global _model
     model_path = ensure_model(model_dir, on_status, on_progress)
@@ -89,7 +90,8 @@ def transcribe(path, model_dir, on_progress=lambda fraction: None, on_status=lam
                                       cpu_threads=threads)
             on_status("מתמלל...")
             segments, info = _model.transcribe(
-                path, language="he", vad_filter=True, beam_size=5,
+                path, language="he", vad_filter=True,
+                beam_size=1 if fast else 5,     # מצב מהיר: בלי בדיקת חלופות – מהיר יותר, קצת פחות מדויק
                 condition_on_previous_text=False)
             result = []
             for seg in segments:
