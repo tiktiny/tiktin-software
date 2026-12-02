@@ -11,6 +11,35 @@ RATE = 16000          # קצב הדגימה שהמודל צריך
 BLOCK = 1600          # עשירית שנייה בכל קריאה
 
 
+_audio_ready = threading.Event()
+_audio_error = []
+_audio_started = threading.Lock()
+
+
+def _audio_host():
+    """תהליכון קבוע שטוען את ספריית ההקלטה ונשאר חי, כדי שמערכת הקול של חלונות תישאר מאותחלת.
+
+    הספרייה מאתחלת את COM בעצמה בזמן הטעינה, ולכן אסור לאתחל אותו לפניה באותו תהליכון.
+    """
+    try:
+        warnings.simplefilter("ignore")
+        import soundcard  # noqa: F401
+    except Exception as exc:
+        _audio_error.append(exc)
+    _audio_ready.set()
+    threading.Event().wait()
+
+
+def init_audio(timeout=30):
+    """טוען את ספריית ההקלטה פעם אחת. מותר לקרוא מכל תהליכון, כמה פעמים שרוצים."""
+    if _audio_started.acquire(blocking=False):
+        threading.Thread(target=_audio_host, daemon=True).start()
+    if not _audio_ready.wait(timeout):
+        raise RuntimeError("מערכת הקול של Windows לא נטענה בזמן")
+    if _audio_error:
+        raise _audio_error[0]
+
+
 class Track(threading.Thread):
     """מקליט מקור אחד ('mic' או 'loopback') ישר לקובץ WAV בדיסק."""
 
@@ -27,9 +56,11 @@ class Track(threading.Thread):
 
     def run(self):
         import ctypes
-        ole32 = ctypes.windll.ole32
-        ole32.CoInitializeEx(None, 0)   # כל תהליכון חייב לאתחל COM בעצמו
+        ole32 = None
         try:
+            init_audio()                    # טעינת ספריית ההקלטה בתהליכון הקבוע שלה
+            ole32 = ctypes.windll.ole32
+            ole32.CoInitializeEx(None, 0)   # כל תהליכון הקלטה מאתחל COM בעצמו
             warnings.simplefilter("ignore")
             import soundcard as sc
             dev = None
@@ -60,7 +91,8 @@ class Track(threading.Thread):
             self.error = exc
         finally:
             self.level = 0.0
-            ole32.CoUninitialize()
+            if ole32 is not None:
+                ole32.CoUninitialize()
 
 
 def to_pcm(samples):

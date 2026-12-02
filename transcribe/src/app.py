@@ -392,8 +392,12 @@ class MainWindow(QMainWindow):
                 meter.setValue(int(min(100, track.level * 400)))
                 if track.error and track.kind not in self.warned:
                     self.warned.add(track.kind)
-                    self.status.setText("שימו לב: ההקלטה של %s לא פועלת (%s). ההקלטה ממשיכה מהמקור השני."
-                                        % (names[track.kind], track.error))
+                    failed = [t for t in self.tracks if t.error]
+                    text = " · ".join("ההקלטה של %s לא פועלת (%s)" % (names[t.kind], t.error) for t in failed)
+                    if len(failed) == len(self.tracks):
+                        self.status.setText("תקלה: " + text + ". שום דבר לא מוקלט כרגע.")
+                    else:
+                        self.status.setText("שימו לב: " + text + ". ההקלטה ממשיכה מהמקור השני.")
         else:
             self.mic_meter.setValue(0)
             self.loop_meter.setValue(0)
@@ -505,13 +509,36 @@ def _warm_up():
         import ctranslate2  # noqa: F401
     except Exception:
         traceback.print_exc()
+    if sys.platform == "win32":
+        try:
+            recorder.init_audio()
+        except Exception:
+            traceback.print_exc()
 
 
 def selftest():
     """בדיקה עצמית אחרי בנייה (רץ בבנייה האוטומטית על Windows): כל הרכיבים נטענים והחלון נבנה."""
     import ctranslate2, faster_whisper, huggingface_hub  # noqa: F401
     if sys.platform == "win32":
-        import soundcard  # noqa: F401
+        # אותו מסלול כמו הקלטה אמיתית: טעינה בתהליכון הקבוע, ואז גישה להתקנים מתהליכון הקלטה
+        result = {}
+
+        def probe():
+            import ctypes
+            try:
+                recorder.init_audio()
+                ctypes.windll.ole32.CoInitializeEx(None, 0)
+                import soundcard
+                result["count"] = len(soundcard.all_microphones(include_loopback=True))
+            except Exception as exc:
+                result["error"] = exc
+
+        for _ in range(2):          # פעמיים, כמו שני מקורות ההקלטה
+            t = threading.Thread(target=probe)
+            t.start()
+            t.join(60)
+            assert "error" not in result, "מערכת הקול נכשלה: %r" % result.get("error")
+        print("audio ok, devices:", result.get("count"))
         print("devices", zoom.find_devices(), "zoom running", zoom.is_running())
     info = huggingface_hub.HfApi().model_info(transcriber.MODEL_NAME, files_metadata=True)
     size = sum((f.size or 0) for f in info.siblings)
