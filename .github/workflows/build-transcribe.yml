@@ -1,0 +1,56 @@
+name: build-tiktin-transcribe
+on:
+  push:
+    branches: [main]
+    paths: ['transcribe/**', '.github/workflows/build-transcribe.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build installer
+        run: bash transcribe/build/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setup
+          path: transcribe/out/TiktinTranscribe-Setup.exe
+  # בדיקה על Windows אמיתי: התקנה שקטה והרצת הבדיקה העצמית של התוכנה
+  test:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: setup
+      - name: Install and self-test
+        shell: pwsh
+        run: |
+          Start-Process -FilePath .\TiktinTranscribe-Setup.exe -ArgumentList '/S' -Wait
+          $dir = "$env:LOCALAPPDATA\Programs\TiktinTranscribe"
+          if (-not (Test-Path "$dir\TiktinTranscribe.exe")) { throw "install failed" }
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $env:PYTHONIOENCODING = "utf-8"
+          & "$dir\runtime\python.exe" "$dir\runtime\app\tiktin_transcribe.py" --selftest
+          if ($LASTEXITCODE -ne 0) { throw "selftest failed" }
+  # פרסום לקישור ההורדה הקבוע רק אחרי שהבדיקה עברה
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: setup
+      - name: Publish to downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(sed -n 1p transcribe/VERSION)
+          gh release view downloads >/dev/null 2>&1 || gh release create downloads --title "Downloads" --notes "Fixed download links" --latest=false
+          gh release upload downloads "TiktinTranscribe-Setup.exe#Tiktin Transcribe $VER" --clobber
