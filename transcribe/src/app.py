@@ -318,7 +318,7 @@ class MainWindow(QMainWindow):
         try:
             for track in tracks:
                 track.join(timeout=10)
-            good = [(t.path, t.start_time) for t in tracks if t.start_time is not None]
+            good = [(t.path, t.start_time, t.kind) for t in tracks if t.start_time is not None]
             if not good:
                 errors = "; ".join(str(t.error) for t in tracks if t.error)
                 raise RuntimeError("לא הוקלט קול מאף מקור. " + errors)

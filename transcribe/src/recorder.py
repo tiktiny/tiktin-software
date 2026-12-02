@@ -121,11 +121,70 @@ class _Reader:
         self.wav.close()
 
 
+FRAME = 320    # 20 אלפיות שנייה – יחידת הזמן לבדיקת עוצמות
+
+
+def _energies(path, lead, total):
+    """עוצמת הקול (RMS) בכל 20 אלפיות שנייה של מקור אחד, מיושר לציר הזמן המשותף."""
+    reader = _Reader(path, lead)
+    out = np.zeros(total // FRAME + 1, dtype=np.float32)
+    step = FRAME * 1500
+    try:
+        for pos in range(0, total, step):
+            n = min(step, total - pos)
+            buf = reader.read(n)
+            k = n // FRAME
+            if k:
+                e = np.sqrt(np.mean(buf[:k * FRAME].reshape(k, FRAME) ** 2, axis=1))
+                out[pos // FRAME:pos // FRAME + k] = e
+    finally:
+        reader.close()
+    return out
+
+
+def mic_gains(mic_e, loop_e, loop_floor=0.003, margin=3.0):
+    """מניעת הקלטה כפולה: מתי להשתיק את המיקרופון כי הוא רק קולט את המשתתפים מהרמקול.
+
+    כשהמשתתפים מדברים, המיקרופון קולט אותם שוב דרך הרמקול בעוצמה יחסית קבועה ("יחס הדליפה").
+    מודדים את היחס הזה מתוך ההקלטה, ומשאירים את המיקרופון רק כשהוא חזק ממנו בבירור –
+    כלומר כשבעל המיקרופון באמת מדבר. עם אוזניות היחס כמעט אפס והמיקרופון לא מושתק בכלל.
+    מחזיר מקדם (0 או 1) לכל 20 אלפיות שנייה.
+    """
+    n = len(mic_e)
+    # קול המשתתפים "נמרח" בזמן: עיכוב של הרמקול והד של החדר (עד כ-300 אלפיות שנייה אחרי, 60 לפני)
+    spread = np.zeros(n, dtype=np.float32)
+    for shift in range(-3, 16):
+        if shift >= 0:
+            spread[shift:] = np.maximum(spread[shift:], loop_e[:n - shift])
+        else:
+            spread[:shift] = np.maximum(spread[:shift], loop_e[-shift:])
+    active = spread > loop_floor
+    if active.sum() < 50:
+        return np.ones(n, dtype=np.float32)
+    leak = float(np.percentile(mic_e[active] / spread[active], 40))
+    keep = ~active | (mic_e > margin * leak * spread)
+    # החלקה: מתעלמים מקפיצות בודדות, כדי שלא ייחתכו או יידלפו שברי מילים
+    padded = np.concatenate([keep[:1].repeat(3), keep, keep[-1:].repeat(3)]).astype(np.float32)
+    smooth = np.convolve(padded, np.ones(7) / 7, mode="valid") > 0.5
+    return smooth.astype(np.float32)
+
+
 def mix(tracks, out_path):
-    """מאחד כמה מקורות לקובץ אחד. tracks = רשימה של (נתיב, זמן התחלה). מחזיר אורך בשניות."""
-    t0 = min(start for _, start in tracks)
-    readers = [_Reader(path, int(round((start - t0) * RATE))) for path, start in tracks]
+    """מאחד את המקורות לקובץ אחד. tracks = רשימה של (נתיב, זמן התחלה, סוג). מחזיר אורך בשניות.
+
+    כשיש גם מיקרופון וגם קול המשתתפים, המיקרופון מושתק בקטעים שבהם הוא רק קולט את
+    המשתתפים מהרמקול – כדי שהם לא יוקלטו פעמיים.
+    """
+    t0 = min(start for _, start, _kind in tracks)
+    leads = [int(round((start - t0) * RATE)) for _, start, _kind in tracks]
+    readers = [_Reader(path, lead) for (path, _s, _k), lead in zip(tracks, leads)]
+    kinds = [kind for _, _s, kind in tracks]
     total = max(r.total for r in readers)
+    gains = None
+    if "mic" in kinds and "loopback" in kinds:
+        mic_i, loop_i = kinds.index("mic"), kinds.index("loopback")
+        gains = mic_gains(_energies(tracks[mic_i][0], leads[mic_i], total),
+                          _energies(tracks[loop_i][0], leads[loop_i], total))
     step = RATE * 30
     try:
         with wave.open(out_path, "wb") as out:
@@ -135,8 +194,13 @@ def mix(tracks, out_path):
             for pos in range(0, total, step):
                 n = min(step, total - pos)
                 buf = np.zeros(n, dtype=np.float32)
-                for r in readers:
-                    buf += r.read(n)
+                for r, kind in zip(readers, kinds):
+                    chunk = r.read(n)
+                    if kind == "mic" and gains is not None:
+                        # מעבר הדרגתי בין השתקה להשמעה, בלי קליקים
+                        centers = (np.arange(len(gains)) + 0.5) * FRAME
+                        chunk *= np.interp(np.arange(pos, pos + n), centers, gains)
+                    buf += chunk
                 out.writeframes(to_pcm(buf))
     finally:
         for r in readers:
