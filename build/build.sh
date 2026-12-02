@@ -27,6 +27,9 @@ python build/make_assets.py logo.png "$VER" "$DATE" "$ROOT/out/_unused_version.p
 rm -f "$ROOT/out/_unused_version.py"
 cp src/*.py "$ROOT/winpy/app/"
 python -m compileall -q "$ROOT/winpy/app"
+# קובצי הפייתון מהודרים מראש בלי בדיקת תאריך: תוכנת ההתקנה מעגלת את שעת הקובץ לשתי שניות, ואז כמחצית
+# מהקבצים המהודרים נפסלים וההפעלה הראשונה אחרי כל התקנה מהדרת אותם מחדש (כמה שניות, בעיקר מנוע ה-PDF)
+python -m compileall -q -j 0 --invalidation-mode unchecked-hash "$ROOT/winpy/Lib" "$ROOT/winpy/app" || true
 # הגרסה המסחרית: אותו קוד, עם המנוע, שמירת הסימונים והזהות שלה, בלי הכלים של משרד טיקטין
 mkdir -p "$ROOT/winpy_c/app"
 cp src/*.py "$ROOT/winpy_c/app/"
