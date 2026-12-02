@@ -553,6 +553,27 @@ def selftest():
     win.text.setHtml(transcriber.to_html(sections, "בדיקה"))
     assert sections[0][1] and "חשמל" in sections[0][0]
     app.processEvents()
+    if os.environ.get("TIKTIN_FULL_TEST"):
+        # בדיקה מלאה: הורדת המודל האמיתי ותמלול של קובץ קול קצר, באותו מסלול כמו אחרי הקלטה
+        import tempfile
+        import wave
+        import numpy as np
+        folder = tempfile.mkdtemp()
+        tone = (np.sin(np.arange(recorder.RATE * 4) / 20.0) * 0.2).astype(np.float32)
+        paths = []
+        for name in ("_mic.wav", "_meeting.wav"):
+            paths.append(os.path.join(folder, name))
+            with wave.open(paths[-1], "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(recorder.RATE)
+                w.writeframes(recorder.to_pcm(tone))
+        mixed = os.path.join(folder, "הקלטה.wav")
+        recorder.mix([(paths[0], 0.0, "mic"), (paths[1], 0.1, "loopback")], mixed)
+        segments = transcriber.transcribe(mixed, os.path.join(folder, "model"),
+                                          lambda f: None, lambda t: print("status:", t.encode("ascii", "replace")))
+        text = transcriber.to_text(transcriber.to_sections(segments, topics.load_keywords(DATA_DIR)), "בדיקה")
+        print("full test ok, segments:", len(segments), "chars:", len(text))
     print("selftest ok", VERSION, "model bytes", size)
     return 0
 

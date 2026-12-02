@@ -36,6 +36,7 @@ jobs:
           if (-not (Test-Path "$dir\TiktinTranscribe.exe")) { throw "install failed" }
           $env:QT_QPA_PLATFORM = "offscreen"
           $env:PYTHONIOENCODING = "utf-8"
+          $env:TIKTIN_FULL_TEST = "1"
           & "$dir\runtime\python.exe" "$dir\runtime\app\tiktin_transcribe.py" --selftest
           if ($LASTEXITCODE -ne 0) { throw "selftest failed" }
   # פרסום לקישור ההורדה הקבוע רק אחרי שהבדיקה עברה
