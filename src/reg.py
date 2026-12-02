@@ -39,20 +39,66 @@ def approved():
     return _st().value("reg_status", "") == "approved"
 
 
-def _post(payload, timeout=30):
-    """שולח בקשה לשירות ומחזיר את התשובה כמילון, או None כשאין חיבור."""
-    exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe")
-    if not (URL and os.path.exists(exe)):
-        return None
+last_error = ""        # פירוט התקלה האחרונה בחיבור – מוצג בחלון הרישום כדי שאפשר יהיה לאבחן
+
+
+def _run(cmd, body, timeout):
+    r = subprocess.run(cmd, input=body, capture_output=True, timeout=timeout + 8,
+                       creationflags=_NO_WINDOW if os.name == "nt" else 0)
+    out = r.stdout.decode("utf-8", "replace").strip().lstrip("﻿")
     try:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        r = subprocess.run([exe, "-s", "-L", "--max-time", str(timeout), "-H", "Content-Type: text/plain",
-                            "--data-binary", "@-", URL], input=body, capture_output=True, timeout=timeout + 5,
-                           creationflags=_NO_WINDOW if os.name == "nt" else 0)
-        d = json.loads(r.stdout.decode("utf-8", "replace"))
-        return d if isinstance(d, dict) else None
+        d = json.loads(out)
+        if isinstance(d, dict):
+            return d, ""
     except Exception:
+        pass
+    err = r.stderr.decode("utf-8", "replace").strip().splitlines()
+    return None, f"קוד {r.returncode}: " + (err[-1] if err else (out[:80] or "אין תשובה"))
+
+
+def _post(payload, timeout=30):
+    """שולח בקשה לשירות ומחזיר את התשובה כמילון, או None כשאין חיבור.
+    שלוש דרכים, לפי הסדר: curl; curl בלי בדיקת ביטול תעודות (נכשלת ברשתות עם סינון);
+    ו-PowerShell, שעובד דרך הגדרות הפרוקסי של חלונות."""
+    global last_error
+    if not URL:
         return None
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    root = os.environ.get("SystemRoot", r"C:\Windows")
+    errs = []
+    exe = os.path.join(root, "System32", "curl.exe")
+    if os.path.exists(exe):
+        for extra in ([], ["--ssl-no-revoke"]):
+            try:
+                d, e = _run([exe, "-sS", "-L", "--max-time", str(timeout), "-H", "Content-Type: text/plain",
+                             "--data-binary", "@-"] + extra + [URL], body, timeout)
+                if d is not None:
+                    last_error = ""
+                    return d
+                errs.append("curl " + e)
+            except Exception as ex:
+                errs.append(f"curl {type(ex).__name__}")
+    else:
+        errs.append("curl חסר")
+    try:
+        ps = os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+        script = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+                  "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;"
+                  "$b=[Console]::In.ReadToEnd();"
+                  "try{(Invoke-WebRequest -UseBasicParsing -Uri '" + URL + "' -Method Post "
+                  "-Body ([Text.Encoding]::UTF8.GetBytes($b)) -ContentType 'text/plain' -TimeoutSec " + str(timeout) +
+                  ").Content}catch{[Console]::Error.WriteLine($_.Exception.Message);exit 1}")
+        # הגוף עובר כ-ASCII בטוח (תווים לא-לטיניים מקודדים), כדי לא להיות תלויים בקידוד הקלט של PowerShell
+        d, e = _run([ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+                    json.dumps(payload).encode("ascii"), timeout)
+        if d is not None:
+            last_error = ""
+            return d
+        errs.append("PowerShell " + e)
+    except Exception as ex:
+        errs.append(f"PowerShell {type(ex).__name__}")
+    last_error = " | ".join(errs)[:300]
+    return None
 
 
 def _base(version):
@@ -283,7 +329,7 @@ class RegDialog(QDialog):
 
     def _fail(self, d):
         if d is None:
-            self.err.setText(NO_NET)
+            self.err.setText(NO_NET + ((chr(10) + "פרטי התקלה: " + last_error) if last_error else ""))
         else:
             msg = ERRORS.get(d.get("err"), "הפעולה לא הצליחה. מנסים שוב.")
             if d.get("err") == "wrong" and d.get("left") is not None:
