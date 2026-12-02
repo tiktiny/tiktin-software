@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QGr
                                QVBoxLayout, QWidget)
 
 import recorder
+import report
 import topics
 import transcriber
 import zoom
@@ -130,6 +131,8 @@ class MainWindow(QMainWindow):
         self.busy = False
         self.last_output = None
         self.plain_text = ""
+        self.paragraphs = []       # התמלול המלא שמוצג כרגע – לשמירה בוורד וב-PDF
+        self.doc_title = ""
         self.warned = set()
         self.settings = load_settings()
 
@@ -185,7 +188,8 @@ class MainWindow(QMainWindow):
         self.record_button.setToolTip("מקליט את המיקרופון שלך ואת קול המשתתפים, ובסיום מתמלל")
         self.record_button.clicked.connect(self.toggle_record)
         self.file_button = QPushButton("תמלול קובץ הקלטה קיים...")
-        self.file_button.setToolTip("תמלול של הקלטה שכבר קיימת, כולל הקלטות של זום (mp4, m4a)")
+        self.file_button.setToolTip("תמלול של הקלטה שכבר קיימת, כולל הקלטות של זום (mp4, m4a), "
+                                    "או פתיחה של תמלול שמור (txt) כדי לשמור אותו בוורד או ב-PDF")
         self.file_button.clicked.connect(self.pick_file)
         self.timer_label = QLabel("")
         self.timer_label.setObjectName("timer")
@@ -253,6 +257,14 @@ class MainWindow(QMainWindow):
         for text, slot in (("פתיחת תיקיית התמלולים", self.open_folder), ("העתקת התמלול", self.copy_all)):
             b = QPushButton(text)
             b.clicked.connect(slot)
+            bottom.addWidget(b)
+        for text, kind, tip in (("שמירה בוורד", "docx", "קובץ וורד: תקציר הישיבה ואחריו התמלול המלא, "
+                                                                 "מילות המפתח מודגשות באדום"),
+                                ("שמירה ב-PDF", "pdf", "קובץ PDF: תקציר הישיבה ואחריו התמלול המלא, "
+                                                         "מילות המפתח מודגשות באדום")):
+            b = QPushButton(text)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _checked=False, k=kind: self.save_document(k))
             bottom.addWidget(b)
         bottom.addStretch(1)
         kw = QPushButton("מילות מפתח לנושאים")
@@ -344,9 +356,13 @@ class MainWindow(QMainWindow):
             return
         os.makedirs(OUTPUT_ROOT, exist_ok=True)
         path, _ = QFileDialog.getOpenFileName(
-            self, "בחירת קובץ הקלטה", OUTPUT_ROOT,    # נפתח בתיקיית התמלולים וההקלטות של התוכנה
-            "קובצי קול ווידאו (*.wav *.mp3 *.m4a *.mp4 *.mkv *.ogg *.flac *.wma *.aac *.webm);;כל הקבצים (*.*)")
+            self, "בחירת קובץ הקלטה או תמלול שמור", OUTPUT_ROOT,    # נפתח בתיקיית התמלולים וההקלטות של התוכנה
+            "קובצי קול, וידאו ותמלולים (*.wav *.mp3 *.m4a *.mp4 *.mkv *.ogg *.flac *.wma *.aac *.webm *.txt);;"
+            "תמלולים שמורים (*.txt);;כל הקבצים (*.*)")
         if not path:
+            return
+        if path.lower().endswith(".txt"):
+            self.open_transcript(path)
             return
         name = os.path.splitext(os.path.basename(path))[0]
         os.makedirs(OUTPUT_ROOT, exist_ok=True)
@@ -382,7 +398,62 @@ class MainWindow(QMainWindow):
         text = transcriber.to_text(sections, title)
         with open(out_path, "w", encoding="utf-8-sig", newline="") as f:
             f.write(text)
-        self.events.put(("done", (text, transcriber.to_html(sections, title), out_path)))
+        full = sections[-1][1] if sections else []
+        self.events.put(("done", (text, transcriber.to_html(sections, title), out_path, full, title)))
+
+    def open_transcript(self, path):
+        """פתיחת תמלול שהתוכנה שמרה (txt) – מוצג בחלון ואפשר לשמור אותו בוורד או ב-PDF."""
+        try:
+            title, paragraphs = report.load_text(path, transcriber.FULL)
+            with open(path, encoding="utf-8-sig") as f:
+                text = f.read()
+            if not paragraphs:
+                raise ValueError("לא נמצא בקובץ תמלול של התוכנה")
+            sections = transcriber.to_sections([(s, e, t) for s, e, t in paragraphs],
+                                               topics.load_keywords(DATA_DIR))
+        except Exception as exc:
+            traceback.print_exc()
+            self.status.setText("לא ניתן לפתוח את קובץ התמלול: %s" % exc)
+            return
+        self.plain_text, self.last_output = text, path
+        self.paragraphs, self.doc_title = paragraphs, title
+        self.text.setHtml(transcriber.to_html(sections, title))
+        self.status.setText("נפתח התמלול: %s. אפשר לשמור אותו בוורד או ב-PDF." % path)
+
+    def save_document(self, kind):
+        """שמירת מסמך הישיבה: פרק 1 תקציר, פרק 2 התמלול המלא עם מילות המפתח באדום."""
+        if self.busy and not self.paragraphs:
+            self.status.setText("התמלול עדיין רץ. אפשר לשמור אחרי שיסתיים.")
+            return
+        if not self.paragraphs:
+            self.status.setText("אין עדיין תמלול לשמירה. אפשר לפתוח תמלול שמור בכפתור \"תמלול קובץ הקלטה קיים\".")
+            return
+        base = self.last_output or os.path.join(OUTPUT_ROOT, "תמלול.txt")
+        folder = os.path.dirname(base)
+        session = os.path.basename(folder) if folder != OUTPUT_ROOT else ""
+        name = "%s – %s" % (report.DOC_TITLE, session or os.path.splitext(os.path.basename(base))[0])
+        ext = "." + kind
+        path, _ = QFileDialog.getSaveFileName(
+            self, "שמירת התמלול", os.path.join(folder, name + ext),
+            "מסמך וורד (*.docx)" if kind == "docx" else "קובץ PDF (*.pdf)")
+        if not path:
+            return
+        if not path.lower().endswith(ext):
+            path += ext
+        try:
+            doc = report.build(self.paragraphs, topics.load_keywords(DATA_DIR), self.doc_title,
+                               report.meeting_date(session, self.doc_title, os.path.basename(base)))
+            logo = base64.b64decode(LOGO_B64) if LOGO_B64 else b""
+            (report.save_docx if kind == "docx" else report.save_pdf)(path, doc, logo)
+        except PermissionError:
+            self.status.setText("לא ניתן לשמור – הקובץ פתוח בתוכנה אחרת. סגרו אותו ונסו שוב.")
+            return
+        except Exception as exc:
+            traceback.print_exc()
+            self.status.setText("השמירה נכשלה: %s" % exc)
+            return
+        self.status.setText("נשמר הקובץ \"%s\" בתיקייה %s" % (os.path.basename(path), os.path.dirname(path)))
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     def fail(self, exc):
         traceback.print_exc()
@@ -415,7 +486,7 @@ class MainWindow(QMainWindow):
                 elif kind == "progress":
                     self.progress.setValue(int(value * 1000))
                 elif kind == "done":
-                    self.plain_text, html_text, self.last_output = value
+                    self.plain_text, html_text, self.last_output, self.paragraphs, self.doc_title = value
                     self.text.setHtml(html_text)
                     self.set_busy(False)
                     self.status.setText("התמלול מוכן ונשמר בקובץ: " + self.last_output)
@@ -563,6 +634,22 @@ def selftest():
     win.text.setHtml(transcriber.to_html(sections, "בדיקה"))
     assert sections[0][1] and "חשמל" in sections[0][0]
     app.processEvents()
+    # שמירה בוורד וב-PDF: תקציר + תמלול מלא עם מילות המפתח באדום
+    import tempfile
+    import zipfile
+    out = tempfile.mkdtemp()
+    doc = report.build([(0, 4, "צריך להזיז את לוח החשמל עד 15.12.2026."), (5, 9, "סוכם שהתאורה תהיה 100 לוקס.")],
+                       topics.load_keywords(DATA_DIR), "בדיקה", "02.12.2026, 09:15")
+    assert doc["summary"]["decisions"] and doc["summary"]["schedule"], "התקציר ריק"
+    logo = base64.b64decode(LOGO_B64) if LOGO_B64 else b""
+    docx_path, pdf_path = os.path.join(out, "בדיקה.docx"), os.path.join(out, "בדיקה.pdf")
+    report.save_docx(docx_path, doc, logo)
+    with zipfile.ZipFile(docx_path) as z:
+        assert z.testzip() is None and "לוח" in z.read("word/document.xml").decode("utf-8")
+    report.save_pdf(pdf_path, doc, logo)
+    with open(pdf_path, "rb") as f:
+        assert f.read(5) == b"%PDF-" and os.path.getsize(pdf_path) > 5000, "קובץ ה-PDF לא נוצר"
+    print("export ok", os.path.getsize(docx_path), os.path.getsize(pdf_path))
     if os.environ.get("TIKTIN_FULL_TEST"):
         # בדיקה מלאה: הורדת המודל האמיתי ותמלול של קובץ קול קצר, באותו מסלול כמו אחרי הקלטה
         import tempfile
