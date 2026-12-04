@@ -69,6 +69,11 @@ Section "install"
   WriteRegStr HKCU "Software\Classes\Applications\TiktinPDF-A.exe\SupportedTypes" ".tiff" ""
   WriteRegStr HKCU "Software\Classes\.webp\OpenWithProgids" "TiktinPDF-A.Document" ""
   WriteRegStr HKCU "Software\Classes\Applications\TiktinPDF-A.exe\SupportedTypes" ".webp" ""
+  ; שרטוטי DWFx: "פתיחה באמצעות" TIKTINPDF — הקובץ מומר ל-PDF
+  WriteRegStr HKCU "Software\Classes\.dwfx\OpenWithProgids" "TiktinPDF-A.Document" ""
+  WriteRegStr HKCU "Software\Classes\Applications\TiktinPDF-A.exe\SupportedTypes" ".dwfx" ""
+  WriteRegStr HKCU "Software\Classes\.dwf\OpenWithProgids" "TiktinPDF-A.Document" ""
+  WriteRegStr HKCU "Software\Classes\Applications\TiktinPDF-A.exe\SupportedTypes" ".dwf" ""
   WriteRegStr HKCU "Software\Classes\Applications\TiktinPDF-A.exe\shell\open\command" "" '"$INSTDIR\TiktinPDF-A.exe" "%1"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TiktinPDF-A" "DisplayName" "TIKTINPDF – גרסה משרדית"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TiktinPDF-A" "DisplayVersion" "${VERSION}"

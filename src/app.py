@@ -769,8 +769,14 @@ class PdfView(QAbstractScrollArea):
             f = p.font()
             f.setPointSize(13)
             p.setFont(f)
-            p.drawText(self.viewport().rect(), Qt.AlignCenter,
-                       "גררו קובץ PDF לכאן, או לחצו על ״פתיחה״")
+            r = self.viewport().rect()
+            p.drawText(r.adjusted(0, -22, 0, -22), Qt.AlignCenter, "גררו קובץ לכאן, או לחצו על ״פתיחה״")
+            f.setPointSize(10)
+            p.setFont(f)
+            p.setPen(QColor("#7a828e"))
+            p.drawText(r.adjusted(0, 26, 0, 26), Qt.AlignCenter,
+                       "התוכנה פותחת: PDF  |  תמונות (PNG, JPG, TIF, BMP, GIF, WEBP)  |  שרטוטי DWFx" + "\n"
+                       "תמונות ושרטוטי DWFx מומרים אוטומטית ל-PDF")
             return
         hs, vs = self.horizontalScrollBar().value(), self.verticalScrollBar().value()
         p.translate(-hs, -vs)
@@ -1211,10 +1217,19 @@ class PdfView(QAbstractScrollArea):
         self.viewport().update()
 
     # ----- מחיקה מהשרטוט המקורי (ניתנת לביטול עד השמירה)
+    def _pdf_ready(self):
+        """שרטוט DWFx שעדיין מומר ברקע: מחכים (עם חלון התקדמות) עד שקובץ ה-PDF מוכן."""
+        if getattr(self, "dwf_job", None) is None:
+            return True
+        f = getattr(self.window(), "_ensure_pdf", None)
+        return bool(f and f(self))
+
     def _edit_src(self, i, fn):
         """מריץ שינוי על עמוד i בעותק של הקובץ, וטוען אותו במקום — בלי לשנות את התצוגה."""
         import tempfile
         import uuid
+        if not self._pdf_ready():
+            return False
         st = self._page_state()
         doc2 = pymupdf.open(self.src)
         if doc2.needs_pass:
@@ -1394,6 +1409,8 @@ class PdfView(QAbstractScrollArea):
         pages = sorted(set(p for p in pages if 0 <= p < len(self.sizes)))
         if not pages or len(pages) >= len(self.sizes):
             return False
+        if not self._pdf_ready():
+            return False
         if self.editor:
             self.finish_text_edit()
         st = self._page_state()
@@ -1490,6 +1507,8 @@ class PdfView(QAbstractScrollArea):
         """mode: 'rot' = 90° / '180' / 'portrait' / 'landscape'. מחזיר את מספר העמודים שסובבו."""
         import tempfile
         import uuid
+        if not self._pdf_ready():
+            return 0
         if self.editor:
             self.finish_text_edit()
         d0 = 90 if cw else -90
@@ -2996,6 +3015,7 @@ class MainWindow(QMainWindow):
             v.analyzer.shutdown(); v.snaploader.shutdown()
         except Exception:
             pass
+        self._dwf_stop(v)
         if len(self._views) == 1:
             self._new_view()                     # תמיד נשארת כרטיסייה אחת — ריקה
         self.tabbar.blockSignals(True)
@@ -3525,7 +3545,7 @@ class MainWindow(QMainWindow):
         hsp.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         hd.addWidget(hsp)
         self._hdr = hd
-        tb.addWidget(self._btn("פתיחה", "פתיחת קובץ PDF (Ctrl+O)", self.open_dialog, primary=True))
+        tb.addWidget(self._btn("פתיחה", "פתיחת קובץ (Ctrl+O)\nPDF, תמונות (PNG, JPG, TIF, BMP, GIF, WEBP) ושרטוטי DWFx.\nתמונות ושרטוטים מומרים אוטומטית ל-PDF", self.open_dialog, primary=True))
         tb.addSeparator()
         tb.addWidget(self._btn("שמירת\nשינויים", "שומר את התוספות ואת מחיקת העמודים בתוך הקובץ הפתוח (Ctrl+S)",
                                self.save_changes))
@@ -4362,6 +4382,8 @@ class MainWindow(QMainWindow):
         v = self.view
         if not v.sizes:
             return False
+        if not self._ensure_pdf(v):
+            return False
         base = os.path.splitext(os.path.basename(v.path))[0]
         suffix = " - מעודכן.pdf" if self._has_changes() else " - עותק.pdf"   # גם בלי שינויים: שמירת עותק בשם אחר
         target, _ = QFileDialog.getSaveFileName(self, "שמירה בשם", os.path.join(self._save_dir(), base + suffix),
@@ -4479,6 +4501,8 @@ class MainWindow(QMainWindow):
     def _write_pdf(self, target):
         """כותב את המצב הנוכחי (כולל סימונים ומחיקת עמודים) לקובץ PDF."""
         v = self.view
+        if not self._ensure_pdf(v):
+            raise RuntimeError("קובץ ה-PDF עוד לא מוכן")
         if v.editor:
             v.finish_text_edit()
         doc2 = pymupdf.open(v.src)
@@ -4719,6 +4743,8 @@ class MainWindow(QMainWindow):
         v = self.view
         if not self._need_doc():
             return
+        if not self._ensure_pdf(v):
+            return
         if v.editor:
             v.finish_text_edit()
         n = len(v.sizes)
@@ -4840,6 +4866,7 @@ class MainWindow(QMainWindow):
 
     _converted = {}                     # תמונה → ה-PDF שנוצר ממנה (בהפעלה הזאת)
     IMG_EXT = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp", ".jfif")
+    DWF_EXT = (".dwfx", ".dwf")
 
     def _image_to_pdf(self, img):
         """תמונה → קובץ PDF ליד התמונה (אותו שם, סיומת pdf; אם קיים — עם מספר). מחזיר את הנתיב או None.
@@ -4892,11 +4919,202 @@ class MainWindow(QMainWindow):
             if QApplication.overrideCursor():
                 QApplication.restoreOverrideCursor()
 
+    def _dwf_start(self, src):
+        """פתיחת שרטוט DWFx: מפעיל תהליך רקע שמכין עותק להצגה מיידית וממיר ל-PDF עמוד אחר עמוד.
+        מחזיר (נתיב ה-PDF שייווצר ליד המקור, עבודת ההמרה) או None. הקוד נטען רק כאן, כשפותחים קובץ כזה."""
+        import dwf_open
+        import dwf_job
+        import tempfile
+        import uuid
+        kind = dwf_open.kind(src)
+        if kind == "w2d":
+            QMessageBox.information(self, APP_NAME,
+                                    "זהו קובץ DWF בפורמט הישן, והתוכנה עדיין לא פותחת אותו.\n\n"
+                                    "קובצי DWFx נפתחים ומומרים ל-PDF. אפשר לבקש מהשולח קובץ DWFx או PDF.")
+            return None
+        if kind != "xps":
+            QMessageBox.warning(self, APP_NAME, f"לא ניתן לפתוח את הקובץ:\n{src}")
+            return None
+        stem = os.path.splitext(src)[0]
+        dirs = [os.path.dirname(src)]
+        if mail_share.in_temp(src):                     # קובץ מצורף ממייל: לא שומרים בתיקייה הזמנית
+            dirs = [self._save_dir()] + dirs
+        dirs.append(os.path.join(os.path.expanduser("~"), "Documents"))
+        target = None
+        for cand in dirs:
+            if not (cand and os.path.isdir(cand) and os.access(cand, os.W_OK)):
+                continue
+            base = os.path.join(cand, os.path.basename(stem))
+            for k in range(1, 50):
+                t = base + ("" if k == 1 else f" ({k})") + ".pdf"
+                if not os.path.exists(t) and not os.path.exists(t + ".part") and self._find_tab(t) < 0:
+                    target = t
+                    break
+            if target:
+                break
+        if not target:
+            QMessageBox.warning(self, APP_NAME, "לא נמצאה תיקייה שאפשר לשמור בה את קובץ ה-PDF.")
+            return None
+        d = os.path.join(tempfile.gettempdir(), brand.TMP + "-work")
+        os.makedirs(d, exist_ok=True)
+        job = dwf_job.DwfJob(src, target, os.path.join(d, uuid.uuid4().hex + ".xps"))
+        self.statusBar().showMessage("פותח את השרטוט...")
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            job.start()
+            while not job.ready and job.running:        # שנייה-שתיים: הכנת העותק להצגה
+                job.poll()
+                QApplication.processEvents()
+                QThread.msleep(20)
+        except Exception as e:
+            job.result = ("err", str(e))
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not job.ready:
+            job.cancel()
+            job.cleanup()
+            QMessageBox.warning(self, APP_NAME, "לא ניתן לפתוח את הקובץ:\n" + os.path.basename(src) +
+                                "\n\n" + (job.result[1] if job.result and len(job.result) > 1 else ""))
+            return None
+        return target, job
+
+    def _dwf_watch(self):
+        """שעון שמעדכן את שורת ההתקדמות ומחליף את התצוגה ל-PDF כשההמרה מסתיימת."""
+        if getattr(self, "_dwf_timer", None) is None:
+            from PySide6.QtWidgets import QProgressBar
+            self._dwf_lbl = QLabel("")
+            self._dwf_lbl.setStyleSheet("color: #c8202f; font-weight: 600; padding: 0 6px;")
+            self._dwf_bar = QProgressBar()
+            self._dwf_bar.setRange(0, 100)
+            self._dwf_bar.setTextVisible(False)
+            self._dwf_bar.setFixedSize(150, 12)
+            self._dwf_bar.setStyleSheet("QProgressBar { border: 1px solid #c4c9d0; border-radius: 3px; background: #ffffff; }"
+                                        "QProgressBar::chunk { background: #c8202f; }")
+            self.statusBar().addPermanentWidget(self._dwf_lbl)
+            self.statusBar().addPermanentWidget(self._dwf_bar)
+            self._dwf_timer = QTimer(self, interval=250)
+            self._dwf_timer.timeout.connect(self._dwf_tick)
+        self._dwf_timer.start()
+        self._dwf_tick()
+
+    def _dwf_tick(self):
+        active = False
+        for v in list(self._views):
+            job = getattr(v, "dwf_job", None)
+            if job is None:
+                continue
+            job.poll()
+            if job.running:
+                active = True
+            elif job.ok:
+                if not self._dwf_swap(v):
+                    active = True                       # באמצע פעולה — ננסה שוב בעוד רגע
+            elif not getattr(job, "reported", False):
+                job.reported = True
+                if v is self.view:
+                    self.statusBar().showMessage("ההמרה ל-PDF נכשלה: " + (job.result[1] if len(job.result) > 1 else "") +
+                                                 " — השרטוט מוצג לצפייה בלבד", 15000)
+        job = getattr(self.view, "dwf_job", None)
+        show = job is not None and job.running
+        if show:
+            pct, _ = job.progress()
+            self._dwf_bar.setValue(pct)
+            self._dwf_lbl.setText(job.text())
+        self._dwf_lbl.setVisible(show)
+        self._dwf_bar.setVisible(show)
+        if not active:
+            self._dwf_timer.stop()
+
+    def _dwf_swap(self, v):
+        """ההמרה הסתיימה: הכרטיסייה עוברת מעותק התצוגה לקובץ ה-PDF, עם אותם סימונים, הגדלה ומיקום."""
+        job = v.dwf_job
+        if v.editor or QApplication.mouseButtons() != Qt.NoButton:
+            return False
+        try:
+            doc = pymupdf.open(job.target)
+        except Exception as e:
+            job.result = ("err", str(e))
+            return False
+        keep = (v.items, v.undo, v.redo, v.dirty, dict(v.scales), v.zoom,
+                v.horizontalScrollBar().value(), v.verticalScrollBar().value(), v.tool)
+        old = v.doc
+        try:
+            v.pool.close_docs()
+            v.analyzer.close_doc()
+            v.snaploader.close_doc()
+        except Exception:
+            pass
+        v.dwf_job = None
+        v.open_doc(doc, job.target, None)
+        try:
+            old.close()
+        except Exception:
+            pass
+        v.items, v.undo, v.redo, v.dirty = keep[0], keep[1], keep[2], keep[3]
+        v.scales.update(keep[4])
+        try:
+            v._save_scales()
+            v.set_zoom(keep[5])
+            v.horizontalScrollBar().setValue(keep[6])
+            v.verticalScrollBar().setValue(keep[7])
+            if keep[8] != "pan":
+                v.set_tool(keep[8])
+        except Exception:
+            pass
+        v._schedule()
+        v.viewport().update()
+        MainWindow._converted[job.src] = job.target
+        QTimer.singleShot(1500, job.cleanup)
+        if v in self._views:
+            self._tab_title(v)
+        if v is self.view:
+            self.statusBar().showMessage("ההמרה ל-PDF הסתיימה, והקובץ נשמר ליד המקור: " +
+                                         os.path.basename(job.target), 10000)
+        return True
+
+    def _ensure_pdf(self, v=None):
+        """פעולה שצריכה קובץ PDF אמיתי (שמירה, מחיקת עמודים, סיבוב, שליחה במייל) בשרטוט DWFx שעוד מומר:
+        מציג חלון המתנה עם אחוזים וזמן שנותר, ובסיום ההמרה מחליף ל-PDF. מחזיר True כשאפשר להמשיך."""
+        v = v or self.view
+        job = getattr(v, "dwf_job", None)
+        if job is None:
+            return True
+        if job.running:
+            dlg = QProgressDialog("", "ביטול", 0, 100, self)
+            dlg.setWindowTitle(APP_NAME)
+            dlg.setWindowModality(Qt.WindowModal)
+            dlg.setMinimumDuration(0)
+            dlg.setAutoClose(False)
+            dlg.setAutoReset(False)
+            dlg.setMinimumWidth(430)
+            while job.running:
+                job.poll()
+                pct, _ = job.progress()
+                dlg.setValue(min(pct, 99))
+                dlg.setLabelText("הפעולה צריכה את קובץ ה-PDF, וההמרה עוד רצה.\n\n" + job.text())
+                QApplication.processEvents()
+                if dlg.wasCanceled():
+                    dlg.close()
+                    return False
+                QThread.msleep(50)
+            dlg.close()
+        if not job.ok:
+            QMessageBox.warning(self, APP_NAME, "ההמרה ל-PDF נכשלה, ולכן הפעולה לא זמינה בשרטוט הזה.\n\n" +
+                                (job.result[1] if job.result and len(job.result) > 1 else ""))
+            return False
+        for _ in range(60):
+            if getattr(v, "dwf_job", None) is None or self._dwf_swap(v):
+                return True
+            QApplication.processEvents()
+            QThread.msleep(50)
+        return False
+
     def open_dialog(self):
         d = self.settings.value("last_dir", "")
-        path, _ = QFileDialog.getOpenFileName(self, "פתיחת קובץ PDF או תמונה", d,
-                                              "PDF ותמונות (*.pdf *.png *.jpg *.jpeg *.jfif *.bmp *.gif *.tif *.tiff *.webp);;"
+        path, _ = QFileDialog.getOpenFileName(self, "פתיחת קובץ PDF, תמונה או שרטוט DWFx", d,
+                                              "PDF, תמונות ו-DWFx (*.pdf *.png *.jpg *.jpeg *.jfif *.bmp *.gif *.tif *.tiff *.webp *.dwfx *.dwf);;"
                                               "קובצי PDF (*.pdf);;תמונות (*.png *.jpg *.jpeg *.jfif *.bmp *.gif *.tif *.tiff *.webp);;"
+                                              "שרטוטי DWFx (*.dwfx *.dwf);;"
                                               "כל הקבצים (*.*)")
         if path:
             self.open_path(path)
@@ -4904,7 +5122,9 @@ class MainWindow(QMainWindow):
     def open_path(self, path, ask=True):
         """ask=True: פתיחה רגילה — קובץ שכבר פתוח מוצג בכרטיסייה שלו, וקובץ חדש נפתח בכרטיסייה חדשה.
         ask=False: טעינה מחדש של הקובץ בכרטיסייה הנוכחית (אחרי שמירה).
-        תמונה: מומרת אוטומטית לקובץ PDF ליד התמונה, והוא נפתח לצפייה ועריכה."""
+        תמונה: מומרת אוטומטית לקובץ PDF ליד התמונה, והוא נפתח לצפייה ועריכה.
+        שרטוט DWFx: מוצג מיד, וההמרה ל-PDF ממשיכה ברקע; בסיומה הכרטיסייה עוברת לבד לקובץ ה-PDF."""
+        dwf_job = None
         if ask and path.lower().endswith(self.IMG_EXT):
             img = os.path.abspath(path)
             conv = MainWindow._converted.get(img)
@@ -4917,6 +5137,21 @@ class MainWindow(QMainWindow):
                 MainWindow._converted[img] = path
             QTimer.singleShot(300, lambda n=os.path.basename(path): self.statusBar().showMessage(
                 "התמונה הומרה ל-PDF ונשמרה ליד התמונה: " + n, 9000))
+        elif ask and path.lower().endswith(self.DWF_EXT):
+            dwf = os.path.abspath(path)
+            conv = MainWindow._converted.get(dwf)
+            if conv and os.path.exists(conv):           # כבר הומר בהפעלה הזו — פותחים את ה-PDF שנוצר
+                path = conv
+            else:
+                for k, x in enumerate(self._views):     # אותו שרטוט כבר פתוח ועדיין מומר — עוברים אליו
+                    j = getattr(x, "dwf_job", None)
+                    if j is not None and j.src.lower() == dwf.lower():
+                        self.tabbar.setCurrentIndex(k)
+                        return
+                pre = self._dwf_start(dwf)
+                if not pre:
+                    return
+                path, dwf_job = pre
         if ask:
             k = self._find_tab(path)
             if k >= 0:
@@ -4926,8 +5161,11 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage("הקובץ כבר פתוח — עברתי לכרטיסייה שלו", 5000)
                 return
         try:
-            doc = pymupdf.open(path)
+            doc = pymupdf.open(dwf_job.xps if dwf_job else path)
         except Exception as e:
+            if dwf_job:
+                dwf_job.cancel()
+                dwf_job.cleanup()
             QMessageBox.warning(self, APP_NAME, f"לא ניתן לפתוח את הקובץ:\n{path}\n\n{e}")
             return
         pw = None
@@ -4958,13 +5196,13 @@ class MainWindow(QMainWindow):
         self.file_lbl.setText(os.path.basename(path))
         loaded = None
         try:
-            loaded = marks_store.load(doc)
+            loaded = marks_store.load(doc) if doc.is_pdf else None
         except Exception:
             loaded = None
         # קובץ שעמוד בו נהרס בשמירה בגרסה קודמת (גופנים ותמונות נעלמו) – מתקנים לעותק עבודה ומציגים אותו
         src, repaired = None, False
         try:
-            if marks_store.repair(doc):
+            if doc.is_pdf and marks_store.repair(doc):
                 import tempfile
                 import uuid
                 d = os.path.join(tempfile.gettempdir(), brand.TMP + "-work")
@@ -4984,9 +5222,13 @@ class MainWindow(QMainWindow):
                     doc.authenticate(pw or "")
             except Exception:
                 pass
-        marks_store.hide_layer(doc)
+        if doc.is_pdf:
+            marks_store.hide_layer(doc)
         v = self.view
-        v.open_doc(doc, path, pw, src=src)
+        v.open_doc(doc, path, pw, src=(dwf_job.xps if dwf_job else src))
+        v.dwf_job = dwf_job
+        if dwf_job:
+            self._dwf_watch()
         if loaded:
             items, scales = loaded
             v.items = items
@@ -5026,8 +5268,25 @@ class MainWindow(QMainWindow):
     def dropEvent(self, ev):
         for u in ev.mimeData().urls():
             p = u.toLocalFile()
-            if p and p.lower().endswith((".pdf",) + self.IMG_EXT):
+            if p and p.lower().endswith((".pdf",) + self.IMG_EXT + self.DWF_EXT):
                 self.open_path(p)
+
+    def _dwf_stop(self, v):
+        """כרטיסייה נסגרת: עוצרים המרת DWFx שעוד רצה ומנקים קבצים זמניים."""
+        job = getattr(v, "dwf_job", None)
+        if job is None:
+            return
+        v.dwf_job = None
+        try:
+            job.cancel()
+            v.pool.close_docs()
+            try:
+                v.doc.close()
+            except Exception:
+                pass
+            QTimer.singleShot(1500, job.cleanup)
+        except Exception:
+            pass
 
     def closeEvent(self, ev):
         # שואלים על כל כרטיסייה שיש בה שינויים שלא נשמרו
@@ -5037,6 +5296,8 @@ class MainWindow(QMainWindow):
                 if not self._confirm_discard():
                     ev.ignore()
                     return
+        for v in self._views:
+            self._dwf_stop(v)
         if self.secondary:
             for v in self._views:
                 try:
