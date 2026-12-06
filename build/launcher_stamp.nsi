@@ -13,5 +13,5 @@ VIAddVersionKey "LegalCopyright" "Tiktin"
 !include "FileFunc.nsh"
 Section
   ${GetParameters} $0
-  Exec '"$EXEDIR\runtime\pythonw.exe" "$EXEDIR\runtime\app\tiktin_stamp.py" $0'
+  Exec '"$EXEDIR\runtime\pythonw.exe" "$EXEDIR\runtime\app\tiktin_stamp.pyc" $0'
 SectionEnd

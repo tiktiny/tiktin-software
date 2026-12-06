@@ -28,10 +28,18 @@ python build/make_assets.py logo.png "$VER" "$DATE" "$ROOT/winpy/app/version.py"
 python build/make_assets.py logo.png "$VER" "$DATE" "$ROOT/out/_unused_version.py" "$ROOT/out/tiktin_stamp.ico" "ח"
 rm -f "$ROOT/out/_unused_version.py"
 cp src/*.py "$ROOT/winpy/app/"
-python -m compileall -q "$ROOT/winpy/app"
 # קובצי הפייתון מהודרים מראש בלי בדיקת תאריך: תוכנת ההתקנה מעגלת את שעת הקובץ לשתי שניות, ואז כמחצית
 # מהקבצים המהודרים נפסלים וההפעלה הראשונה אחרי כל התקנה מהדרת אותם מחדש (כמה שניות, בעיקר מנוע ה-PDF)
-python -m compileall -q -f -j 0 --invalidation-mode unchecked-hash "$ROOT/winpy/Lib" "$ROOT/winpy/app" || true
+python -m compileall -q -f -j 0 --invalidation-mode unchecked-hash "$ROOT/winpy/Lib" || true
+# קוד התוכנה עצמו נכנס להתקנה רק מהודר (קובץ ‎.pyc ליד כל מודול, בלי קובצי המקור הקריאים).
+# פייתון טוען קובץ מהודר בלי מקור ישירות, כך שהמהירות לא משתנה.
+ship_compiled() {
+  python -m compileall -q -f -b --invalidation-mode unchecked-hash "$1"
+  find "$1" -maxdepth 1 -name '*.py' -delete
+  rm -rf "$1/__pycache__"
+  ls "$1"/*.py >/dev/null 2>&1 && { echo "נשארו קובצי מקור ב-$1"; exit 1; } || true
+}
+ship_compiled "$ROOT/winpy/app"
 # הגרסה המסחרית: אותו קוד, עם המנוע, שמירת הסימונים והזהות שלה, בלי הכלים של משרד טיקטין
 mkdir -p "$ROOT/winpy_c/app"
 cp src/*.py "$ROOT/winpy_c/app/"
@@ -40,7 +48,7 @@ rm -f "$ROOT/winpy_c/app/green_web.py" "$ROOT/winpy_c/app/tiktin_stamp.py"
 python build/make_assets.py logo.png "$VER" "$DATE" "$ROOT/out/_unused_c.py" "$ROOT/out/tiktin_pdf_c.ico" "C"
 rm -f "$ROOT/out/_unused_c.py"
 python commercial/make_assets_c.py "$VER" "$DATE" "$ROOT/winpy_c/app/version.py" "$ROOT/out/tiktin_pdf_c.png"
-python -m compileall -q "$ROOT/winpy_c/app"
+ship_compiled "$ROOT/winpy_c/app"
 cd build
 makensis -V2 -DROOT="$ROOT" -DVERSION="$VER" -DVNUM="$VNUM" launcher.nsi
 makensis -V2 -DROOT="$ROOT" -DVERSION="$VER" -DVNUM="$VNUM" launcher_stamp.nsi

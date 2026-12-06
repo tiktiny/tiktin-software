@@ -30,3 +30,6 @@ jobs:
           VER=$(sed -n 1p VERSION)
           gh release view downloads >/dev/null 2>&1 || gh release create downloads --target version-a --title "הורדות קבועות – תוכנות טיקטין" --notes "קישורים קבועים: תמיד הגרסה העדכנית של כל תוכנה" --latest=false
           gh release upload downloads "out/TiktinPDF-Setup.exe#TIKTINPDF משרדית $VER" "out/TiktinPDF-Setup-A.exe#TIKTINPDF משרדית $VER" "out/TiktinStamp-Setup.exe#חותמת אוטומטית $VER" --clobber
+          # אחרונים: מספר הגרסה ורשימת החידושים – שירות הרישום שולח לפיהם מייל על גרסה חדשה,
+          # ולכן הם עולים רק אחרי שקובץ ההתקנה כבר זמין להורדה
+          gh release upload downloads VERSION WHATSNEW.json --clobber

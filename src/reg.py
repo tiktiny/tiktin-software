@@ -2,6 +2,9 @@
 # מייל עם הסיומת tiktin.com מאושר מיד; מייל אחר ממתין לאישור של משרד טיקטין.
 # אחרי אישור המצב נשמר במחשב, והעלייה הבאה לא פונה לרשת בכלל (בדיקה שקטה ברקע פעם ביום).
 # השירות עצמו: Google Apps Script (העתק הקוד: usage-report/Register.gs).
+# האישור חתום דיגיטלית בשרת וקשור למחשב: התוכנה בודקת את החתימה עם המפתח הציבורי שלמטה, במחשב עצמו,
+# בלי רשת (פחות ממילישנייה). ערך "מאושר" ברישום של חלונות לבדו כבר לא פותח את התוכנה.
+import hashlib
 import json
 import os
 import subprocess
@@ -32,11 +35,67 @@ def device_id():
     return str(vid)
 
 
+# המפתח הציבורי של שירות הרישום (RSA 2048). המפתח הפרטי נמצא רק בשירות עצמו.
+PUB_N = int("c470b4979b76f287527b83ac1e1c4f33ceaff4aac4390372d7905b785ba64b3d12a7810d38bbd9586971e75ea6d70872440fc05c83ac8baba653505a21d2bb296ca48612a0cce078c8bfb83ca5551421935a3db1dceae9e980b73040409ac4cd2101b924aa51f5b728e63180f8c723f42a459fb4bc54f41e403d58d390aa6733e8910f22fffd1363943def24351f439d4c3e6ad8d391ef20e7a47df980cb12138dd4c617db19ef53bdbdfaa24a85c3fbc5692a47b0da8b8c3553e5e23c97ac3c084eacc4176aec119374cfbca2c3fc5b889a3f338aa9722273e487667a7588e66428821b6cd367a96579b992fefaf7555a734217edc3305d35a3a298a15b56f5", 16)
+_PAD = "0001" + "ff" * 202 + "00" + "3031300d060960864801650304020105000420"
+_mid = None
+
+
+def machine_id():
+    """מזהה קבוע של המחשב (מזהה ההתקנה של חלונות), מגובב – כדי שאישור לא יעבור למחשב אחר."""
+    global _mid
+    if _mid is None:
+        g = ""
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography", 0,
+                                winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+                g = str(winreg.QueryValueEx(k, "MachineGuid")[0])
+        except Exception:
+            pass
+        _mid = hashlib.sha256(("tpdf|" + g.lower()).encode("utf-8")).hexdigest()[:32] if g else ""
+    return _mid
+
+
+def _sig_ok(lic, sig):
+    try:
+        if not lic or len(sig) != 512:
+            return False
+        s = int(sig, 16)
+        if s >= PUB_N:
+            return False
+        return pow(s, 65537, PUB_N) == int(_PAD + hashlib.sha256(lic.encode("utf-8")).hexdigest(), 16)
+    except Exception:
+        return False
+
+
+def _lic_ok(lic, sig):
+    p = str(lic or "").split("|")
+    return (len(p) == 5 and p[0] == "TPDF1" and p[2] == device_id() and p[3] == machine_id() != ""
+            and p[4] == "approved" and _sig_ok(lic, str(sig or "")))
+
+
+def _take(d):
+    """שומר אישור חתום שהגיע מהשרת – רק אחרי שהחתימה נבדקה."""
+    if isinstance(d, dict) and d.get("lic") and _lic_ok(d.get("lic"), d.get("sig")):
+        st = _st()
+        st.setValue("reg_lic", d["lic"])
+        st.setValue("reg_sig", d["sig"])
+    return d
+
+
+def _drop():
+    st = _st()
+    st.remove("reg_lic")
+    st.remove("reg_sig")
+
+
 def approved():
     """בדיקה מקומית בלבד – בלי רשת, כדי לא לעכב את העלייה."""
     if not URL:
         return True
-    return _st().value("reg_status", "") == "approved"
+    st = _st()
+    return _lic_ok(st.value("reg_lic", ""), st.value("reg_sig", ""))
 
 
 last_error = ""        # פירוט התקלה האחרונה בחיבור – מוצג בחלון הרישום כדי שאפשר יהיה לאבחן
@@ -57,6 +116,10 @@ def _run(cmd, body, timeout):
 
 
 def _post(payload, timeout=30):
+    return _take(_post_raw(payload, timeout))
+
+
+def _post_raw(payload, timeout=30):
     """שולח בקשה לשירות ומחזיר את התשובה כמילון, או None כשאין חיבור.
     שלוש דרכים, לפי הסדר: curl; curl בלי בדיקת ביטול תעודות (נכשלת ברשתות עם סינון);
     ו-PowerShell, שעובד דרך הגדרות הפרוקסי של חלונות."""
@@ -103,7 +166,7 @@ def _post(payload, timeout=30):
 
 def _base(version):
     import platform
-    return {"dev": device_id(), "ver": version, "os": "Windows " + platform.release()}
+    return {"dev": device_id(), "mid": machine_id(), "ver": version, "os": "Windows " + platform.release()}
 
 
 def recheck_later(version, delay=25.0):
@@ -125,6 +188,7 @@ def recheck_later(version, delay=25.0):
         s.setValue("reg_checked", today)
         if d.get("status") in ("denied", "none"):
             s.setValue("reg_status", d.get("status"))      # האישור בוטל – בהפעלה הבאה ייפתח חלון הרישום
+            _drop()
 
     t = threading.Timer(delay, run)
     t.daemon = True
@@ -163,6 +227,7 @@ ERRORS = {
     "expired": "תוקף הקוד פג. שולחים קוד חדש.",
     "wrong": "הקוד לא נכון.",
     "busy": "השירות עמוס כרגע. מנסים שוב בעוד רגע.",
+    "device": "הרישום הזה שייך למחשב אחר. לפרטים פונים למשרד טיקטין.",
 }
 NO_NET = "אין חיבור לשירות הרישום. בודקים את החיבור לאינטרנט ומנסים שוב."
 
@@ -297,6 +362,10 @@ class RegDialog(QDialog):
         if st in ("pending", "denied") and self.email.text():
             self._waiting(st)
             QTimer.singleShot(300, lambda: self._check(quiet=True))
+        elif st == "approved" and self.email.text():
+            # אושר לפני העדכון: בודקים פעם אחת מול השרת ומקבלים אישור חתום למחשב הזה
+            self._waiting("verify")
+            QTimer.singleShot(100, self._check)
         else:
             self._show(0)
 
@@ -341,8 +410,12 @@ class RegDialog(QDialog):
         st.setValue("reg_email", self._mail())
         st.setValue("reg_status", s)
         if s == "approved":
-            self.ok = True
-            self.accept()
+            if approved():
+                self.ok = True
+                self.accept()
+            else:
+                self._show(0)
+                self.err.setText("האישור לא אומת במחשב הזה. שולחים קוד חדש, ואם זה חוזר – פונים למשרד טיקטין.")
         elif s in ("pending", "denied"):
             self._waiting(s)
 
@@ -352,7 +425,12 @@ class RegDialog(QDialog):
     def _waiting(self, s):
         self.err.setText("")
         self.stack.setCurrentIndex(2)
-        if s == "pending":
+        if s == "verify":
+            self.wait_lbl.setText(f"מאמתים את הרישום של {self._mail()} במחשב הזה…\n\n"
+                                  "זה קורה פעם אחת אחרי העדכון ולוקח כמה שניות.")
+            self.chk_btn.setVisible(True)
+            self.poll.stop()
+        elif s == "pending":
             self.wait_lbl.setText(f"הבקשה של {self._mail()} נשלחה למשרד טיקטין.\n\n"
                                   "התוכנה תיפתח אחרי האישור, ותקבלו על כך מייל. אפשר להשאיר את החלון פתוח – "
                                   "הוא בודק לבד כל כמה שניות.")
