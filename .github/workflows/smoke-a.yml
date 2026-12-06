@@ -23,8 +23,8 @@ jobs:
           "--- registration module:"
           & "$dir\runtime\python.exe" -c "import sys; sys.path.insert(0, r'$app'); import reg; m = reg.machine_id(); print('machine id ok', len(m) == 32); print('approved without license', reg.approved())"
           if ($LASTEXITCODE -ne 0) { throw "reg import failed" }
-          "--- start the program (offscreen) for 25 seconds:"
-          $env:QT_QPA_PLATFORM = "offscreen"
+          "--- start the program for 25 seconds:"
+          # התוכנה מותקנת רק עם מודול התצוגה הרגיל של חלונות
           $p = Start-Process -FilePath "$dir\runtime\python.exe" -ArgumentList "`"$app\tiktin_pdf.pyc`"" -PassThru -RedirectStandardError err.txt -RedirectStandardOutput out.txt
           Start-Sleep -Seconds 25
           $alive = -not $p.HasExited
