@@ -1,0 +1,37 @@
+name: smoke-test-tiktin-pdf-a
+# בדיקה על Windows אמיתי: מתקינים את קובץ ההתקנה מקישור ההורדה הקבוע ומריצים את התוכנה לכמה שניות
+on:
+  workflow_dispatch:
+  push:
+    branches: [version-a]
+    paths: ['.github/workflows/smoke-a.yml']
+jobs:
+  smoke:
+    runs-on: windows-latest
+    steps:
+      - name: Install and run
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/tiktiny/tiktin-software/releases/download/downloads/TiktinPDF-Setup.exe" -OutFile setup.exe
+          Start-Process -FilePath .\setup.exe -ArgumentList '/S' -Wait
+          $dir = "$env:LOCALAPPDATA\Programs\TiktinPDF-A"
+          $app = "$dir\runtime\app"
+          "--- app folder:"; Get-ChildItem $app | Select-Object -ExpandProperty Name | Sort-Object | Out-String -Width 400
+          $py = @(Get-ChildItem $app -Filter *.py).Count
+          if ($py -ne 0) { throw "source files present: $py" }
+          $env:PYTHONIOENCODING = "utf-8"
+          "--- registration module:"
+          & "$dir\runtime\python.exe" -c "import sys; sys.path.insert(0, r'$app'); import reg; m = reg.machine_id(); print('machine id ok', len(m) == 32); print('approved without license', reg.approved())"
+          if ($LASTEXITCODE -ne 0) { throw "reg import failed" }
+          "--- start the program (offscreen) for 25 seconds:"
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $p = Start-Process -FilePath "$dir\runtime\python.exe" -ArgumentList "`"$app\tiktin_pdf.pyc`"" -PassThru -RedirectStandardError err.txt -RedirectStandardOutput out.txt
+          Start-Sleep -Seconds 25
+          $alive = -not $p.HasExited
+          "alive after 25s: $alive"
+          "--- stderr:"; Get-Content err.txt -ErrorAction SilentlyContinue
+          if (-not $alive) { throw "program exited early (code $($p.ExitCode))" }
+          if (Select-String -Path err.txt -Pattern 'Traceback' -Quiet) { throw "traceback in stderr" }
+          Stop-Process -Id $p.Id -Force
+          Get-Process python* -ErrorAction SilentlyContinue | Stop-Process -Force
+          "SMOKE OK"
