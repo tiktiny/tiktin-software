@@ -16,6 +16,8 @@ python -m pip install -q --no-deps --only-binary=:all: --platform win_amd64 --py
 python -m pip install -q --no-deps --only-binary=:all: --platform win_amd64 --python-version 3.12 \
   --target "$ROOT/winpy_c/Lib/site-packages" PySide6-Essentials==6.12.0 shiboken6==6.12.0 \
   pypdfium2==5.14.0 pikepdf==10.16.0 packaging==25.0
+# מנוע השרטוטים (DXF / DWG / DWF ישן) – רק בגרסת המשרד. נטען רק כשפותחים שרטוט, ולא מאט את ההפעלה
+python -m pip install -q --no-deps --only-binary=:all: --platform win_amd64 --python-version 3.12   --target "$ROOT/winpy/Lib/site-packages" ezdxf==1.4.5 numpy==2.5.5 pyparsing==3.3.3 typing_extensions==4.16.0   fonttools==4.69.1 pillow==13.0.0
 python build/trim.py "$ROOT/winpy"
 python build/trim.py "$ROOT/winpy_c"
 curl -sL -o logo.png https://raw.githubusercontent.com/tiktiny/tiktin-tools/main/tiktin-logo.png

@@ -8,7 +8,10 @@ import annotations as A
 PT = A.PT_PER_MM
 SHAPE_NAMES = {"line": "קו", "arrow": "חץ", "arrow2": "חץ דו-כיווני", "rect": "מלבן",
                "ellipse": "עיגול", "cloud": "ענן תיקונים"}
-MARK_NAMES = {"x": "X ביטול", "v": "V אישור", "q": "? שאלה", "num": "מספור"}
+MARK_NAMES = {"x": "X ביטול", "v": "V אישור", "q": "? שאלה", "num": "מספור",
+              "door1": "דלת בודדת", "door2": "דלת כפולה"}
+DOORS = ("door1", "door2")
+DOOR_CM = {"door1": 90.0, "door2": 140.0}     # רוחב הדלת בפועל, בס"מ
 LINEAR = ("line", "arrow", "arrow2")
 
 
@@ -35,7 +38,7 @@ def _heads(it):
     out = []
     (x1, y1), (x2, y2) = it["p1"], it["p2"]
     L = math.hypot(x2 - x1, y2 - y1)
-    if L < 1e-6:
+    if L < 1e-6 or it["kind"] not in ("arrow", "arrow2"):   # קו רגיל – בלי ראש חץ גם בשמירה
         return out
     ux, uy = (x2 - x1) / L, (y2 - y1) / L
     hl = min(_head_len(it), L * 0.45)
@@ -229,7 +232,63 @@ def resize_shape(it, orig, hh, pt):
 def mark_rect(it):
     s = it.get("s", 6.0) * PT
     cx, cy = it["c"]
-    return QRectF(cx - s / 2, cy - s / 2, s, s)
+    h = s / 2 if it.get("kind") == "door2" else s
+    return QRectF(cx - s / 2, cy - h / 2, s, h)
+
+
+# ----- דלתות: סימון אדריכלי של כנף פתוחה ב-90° וקשת הפתיחה, ברוחב אמיתי לפי קנ"מ העמוד
+def door_paper_mm(kind, scale):
+    """רוחב הדלת על הנייר במ"מ: 90 ס"מ בקנ"מ 1:50 = 18 מ"מ."""
+    return DOOR_CM.get(kind, 90.0) * 10.0 / max(1e-6, float(scale or 50.0))
+
+
+def door_polys(it, steps=24):
+    """קווי הדלת במערכת המקומית (לפני סיבוב): [(נקודות, עבה?)].
+    הפתח לאורך הצלע התחתונה; הכנף עומדת מהציר כלפי מעלה; הקשת מקצה הכנף אל צד הפתח השני.
+    flip מחליף את צד הציר (דלת בודדת) או את צד הפתיחה (דלת כפולה)."""
+    r = mark_rect(it)
+    L, R, T, B = r.left(), r.right(), r.top(), r.bottom()
+    flip = bool(it.get("flip"))
+    out = []
+
+    def leaf(hx, hy, rad, sx, sy):
+        # כנף מהציר (hx, hy) בכיוון sy, וקשת אל (hx + sx*rad, hy)
+        out.append(([(hx, hy), (hx, hy + sy * rad)], True))
+        arc = []
+        for j in range(steps + 1):
+            a = math.pi / 2 * j / steps
+            arc.append((hx + sx * rad * math.sin(a), hy + sy * rad * math.cos(a)))
+        out.append((arc, False))
+
+    if it.get("kind") == "door2":
+        W = r.width() / 2
+        if flip:                                    # נפתחת כלפי מטה: הפתח בצלע העליונה
+            leaf(L, T, W, 1, 1)
+            leaf(R, T, W, -1, 1)
+        else:
+            leaf(L, B, W, 1, -1)
+            leaf(R, B, W, -1, -1)
+    else:
+        W = r.width()
+        if flip:
+            leaf(R, B, W, -1, -1)
+        else:
+            leaf(L, B, W, 1, -1)
+    return out
+
+
+def door_place(it, x, y):
+    """ממקם את הדלת כך שאמצע הפתח (הצלע שעל הקיר) יהיה בנקודת ההקלקה, לפי הסיבוב וצד הפתיחה."""
+    s = it.get("s", 18.0) * PT
+    h = s / 2 if it.get("kind") == "door2" else s
+    oy = -h / 2 if (it.get("kind") == "door2" and it.get("flip")) else h / 2
+    a = math.radians(it.get("angle", 0.0))
+    ox, oy = -oy * math.sin(a), oy * math.cos(a)
+    it["c"] = (x - ox, y - oy)
+
+
+def _door_w(it):
+    return max(0.1, it.get("w", 0.35)) * PT
 
 
 def _mark_lw(it):
@@ -257,6 +316,17 @@ def _mark_text_geom(it):
 def paint_mark(p, it, cosmetic):
     r = mark_rect(it)
     col = QColor(_color(it))
+    if it.get("kind") in DOORS:
+        w = _door_w(it)
+        for pts, thick in door_polys(it):
+            pen = QPen(col)
+            pen.setWidthF(w * 1.6 if thick else w * 0.7)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawPolyline(QPolygonF([QPointF(*q) for q in pts]))
+        return
     pen = QPen(col)
     pen.setWidthF(_mark_lw(it))
     pen.setCapStyle(Qt.RoundCap)
@@ -295,8 +365,11 @@ def bake_mark(page, it, m):
     r = mark_rect(it)
     col = A._rgb(_color(it))
     lw = _mark_lw(it)
-    sh = page.new_shape()
     k = it["kind"]
+    if k in DOORS:
+        bake_door(page, it, m, None)
+        return
+    sh = page.new_shape()
     if k == "x":
         sh.draw_line(P(r.left(), r.top()), P(r.right(), r.bottom()))
         sh.draw_line(P(r.right(), r.top()), P(r.left(), r.bottom()))
@@ -320,6 +393,19 @@ def bake_mark(page, it, m):
                         rotate=page.rotation, overlay=True, oc=A.OC())
 
 
+def bake_door(page, it, m, tr):
+    import pymupdf
+    col = A._rgb(_color(it))
+    w = _door_w(it)
+    for pts, thick in door_polys(it):
+        sh = page.new_shape()
+        q = [(_P(m, tr, *a) if tr is not None else pymupdf.Point(*a) * m) for a in pts]
+        sh.draw_polyline(q)
+        sh.finish(oc=A.OC(), color=col, width=w * 1.6 if thick else w * 0.7, lineCap=1, lineJoin=1,
+                  closePath=False)
+        sh.commit()
+
+
 def corner_handles(r):
     return [(QPointF(r.left(), r.top()), (-1, -1)), (QPointF(r.right(), r.top()), (1, -1)),
             (QPointF(r.left(), r.bottom()), (-1, 1)), (QPointF(r.right(), r.bottom()), (1, 1))]
@@ -330,11 +416,12 @@ def resize_mark(it, orig, hh, pt):
     sx, sy = hh
     ox = r.left() if sx > 0 else r.right()
     oy = r.top() if sy > 0 else r.bottom()
-    side = max(abs(pt.x() - ox), abs(pt.y() - oy))
-    s = max(2.0, min(80.0, round(side / PT, 1)))
+    door2 = orig.get("kind") == "door2"
+    side = max(abs(pt.x() - ox), abs(pt.y() - oy) * (2 if door2 else 1))
+    s = max(2.0, min(400.0 if orig.get("kind") in DOORS else 80.0, round(side / PT, 1)))
     it["s"] = s
     S = s * PT
-    it["c"] = (ox + sx * S / 2, oy + sy * S / 2)
+    it["c"] = (ox + sx * S / 2, oy + sy * (S / 4 if door2 else S / 2))
 
 
 # ================================================================ stamps
@@ -616,6 +703,9 @@ def bake_rotated(page, it, m):
         r = mark_rect(it)
         lw = _mark_lw(it)
         k = it["kind"]
+        if k in DOORS:
+            bake_door(page, it, m, tr)
+            return
         if k == "x":
             sh.draw_line(_P(m, tr, r.left(), r.top()), _P(m, tr, r.right(), r.bottom()))
             sh.draw_line(_P(m, tr, r.right(), r.top()), _P(m, tr, r.left(), r.bottom()))

@@ -33,7 +33,7 @@ for f in glob.glob(os.path.join(qt, "plugins", "imageformats", "*")):
 for p in ("pymupdf4llm", "pymupdf/layout", "pymupdf/mupdf-devel"):
     rm(os.path.join(sp, p))
 for p in ("Lib/test", "Lib/tkinter", "Lib/idlelib", "Lib/ensurepip", "Lib/lib2to3", "Tools", "Scripts",
-          "share", "Lib/sqlite3", "Lib/venv", "Lib/pydoc_data", "Lib/unittest", "Lib/asyncio",
+          "share", "Lib/sqlite3", "Lib/venv", "Lib/pydoc_data", "Lib/asyncio",   # unittest נשאר: ספריית השרטוטים צריכה אותו
           "include", "libs", "lib", "Library/lib", "Library/include", "Library/share", "conda-meta",
           "python312.pdb"):
     rm(os.path.join(W, p))
@@ -43,5 +43,10 @@ for pat in ("Library/bin/*.pdb", "Library/bin/openssl.exe", "Library/bin/tcl*", 
             "Library/bin/libssl*", "Library/bin/libcrypto*", "Library/bin/sqlite3.dll", "Library/bin/vcamp140.dll",
             "DLLs/_ssl.pyd", "DLLs/_hashlib.pyd", "DLLs/_sqlite3.pyd", "DLLs/_test*.pyd", "DLLs/py*.ico"):
     for f in glob.glob(os.path.join(W, pat)):
+        rm(f)
+# ספריות מנוע השרטוטים: בלי בדיקות, דוגמאות וקובצי פיתוח
+for pat in ("numpy/**/tests", "numpy/_core/include", "numpy/_core/lib", "numpy/f2py", "numpy/doc",
+            "fontTools/**/tests", "ezdxf/**/tests", "PIL/**/tests", "pyparsing/diagram"):
+    for f in glob.glob(os.path.join(sp, pat), recursive=True):
         rm(f)
 print("trimmed")

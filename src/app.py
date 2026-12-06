@@ -775,8 +775,8 @@ class PdfView(QAbstractScrollArea):
             p.setFont(f)
             p.setPen(QColor("#7a828e"))
             p.drawText(r.adjusted(0, 26, 0, 26), Qt.AlignCenter,
-                       "התוכנה פותחת: PDF  |  תמונות (PNG, JPG, TIF, BMP, GIF, WEBP)  |  שרטוטי DWFx" + "\n"
-                       "תמונות ושרטוטי DWFx מומרים אוטומטית ל-PDF")
+                       "התוכנה פותחת: PDF  |  תמונות (PNG, JPG, TIF, BMP, GIF, WEBP)  |  שרטוטים (DWG, DXF, DWF, DWFx)" + "\n"
+                       "תמונות ושרטוטים מומרים אוטומטית ל-PDF")
             return
         hs, vs = self.horizontalScrollBar().value(), self.verticalScrollBar().value()
         p.translate(-hs, -vs)
@@ -1660,6 +1660,8 @@ class PdfView(QAbstractScrollArea):
             return Qt.IBeamCursor
         if t == "erase":
             return Qt.BlankCursor
+        if t == "pen":
+            return self._pen_cursor()
         if self._snap_active():
             if PdfView._snap_cursor is None:
                 from PySide6.QtGui import QPixmap, QPen, QCursor
@@ -1680,6 +1682,47 @@ class PdfView(QAbstractScrollArea):
                 PdfView._snap_cursor = QCursor(pm, c, c)
             return PdfView._snap_cursor
         return Qt.CrossCursor
+
+    _pen_cursors = {}
+
+    def _pen_cursor(self):
+        """סמן עט לשרטוט חופשי: עיפרון נטוי, והקו מתחיל בדיוק בחוד שלו (פינה שמאלית תחתונה).
+        מצויר בקוד (בלי סימני גופן), וקצה החוד בצבע העט הנוכחי."""
+        col = self.pen_color or "#d0021b"
+        cur = PdfView._pen_cursors.get(col)
+        if cur is not None:
+            return cur
+        from PySide6.QtGui import QPolygonF, QTransform
+        from PySide6.QtCore import QPointF
+        n = 32
+        pm = QPixmap(n, n)
+        pm.fill(Qt.transparent)
+        q = QPainter(pm)
+        q.setRenderHint(QPainter.Antialiasing, True)
+        # עיפרון לאורך האלכסון: החוד ב-(1, n-2), הקצה העליון ימינה למעלה
+        tr = QTransform()
+        tr.translate(1.0, n - 2.0)
+        tr.rotate(-45.0)
+        L, W = 40.0, 9.0                      # אורך ורוחב העיפרון (לפני חיתוך למסגרת)
+        tip, cone = 4.0, 10.0
+        h = W / 2
+        body = QPolygonF([QPointF(cone, -h), QPointF(L - 5, -h), QPointF(L - 5, h), QPointF(cone, h)])
+        wood = QPolygonF([QPointF(tip, -h * 0.4), QPointF(cone, -h), QPointF(cone, h), QPointF(tip, h * 0.4)])
+        lead = QPolygonF([QPointF(0, 0), QPointF(tip, -h * 0.4), QPointF(tip, h * 0.4)])
+        edge = QPen(QColor("#1f2328"))
+        edge.setWidthF(1.1)
+        edge.setJoinStyle(Qt.RoundJoin)
+        q.setPen(edge)
+        q.setBrush(QColor("#f2c94c"))
+        q.drawPolygon(tr.map(body))
+        q.setBrush(QColor("#f3dcb4"))
+        q.drawPolygon(tr.map(wood))
+        q.setBrush(QColor(col))
+        q.drawPolygon(tr.map(lead))
+        q.end()
+        cur = QCursor(pm, 1, n - 2)
+        PdfView._pen_cursors[col] = cur
+        return cur
 
     def _snap_reset(self):
         self._snap_cache = {}
@@ -2295,6 +2338,10 @@ class PdfView(QAbstractScrollArea):
             it.update({"type": "mark", "c": (pt.x(), pt.y()), "color": self.pen_color})
             if it["kind"] == "num":
                 it["n"] = self.next_number()
+            if it["kind"] in AX.DOORS:
+                it["s"] = round(AX.door_paper_mm(it["kind"], self.scale_of(i)), 3)
+                it["w"] = self.pen_w
+                AX.door_place(it, pt.x(), pt.y())
             self._push_undo()
             self.items.setdefault(i, []).append(it)
             self.viewport().update()
@@ -2517,6 +2564,11 @@ class PdfView(QAbstractScrollArea):
             it.setdefault("color", self.pen_color)
             if it.get("kind") == "num":
                 it["n"] = self.next_number()
+            if it.get("kind") in AX.DOORS:
+                it["s"] = AX.door_paper_mm(it["kind"], self.scale_of(i))
+                it["w"] = self.pen_w
+                AX.door_place(it, pt.x(), pt.y())
+                self._door_at = (pt.x(), pt.y())
             self.ghost = (i, it)
             self.viewport().update()
             return
@@ -2723,6 +2775,24 @@ class PdfView(QAbstractScrollArea):
             self.viewport().update()
         elif k in (Qt.Key_Delete, Qt.Key_Backspace) and self.selected:
             self.delete_selected()
+        elif k in (Qt.Key_R, Qt.Key_M) and self.tool == "mark" and (self.template or {}).get("kind") in AX.DOORS:
+            if k == Qt.Key_R:
+                self.template["angle"] = (self.template.get("angle", 0) + 90) % 360
+            else:
+                self.template["flip"] = not self.template.get("flip")
+            if self.ghost:
+                g = self.ghost[1]
+                g["angle"] = self.template["angle"]
+                g["flip"] = self.template["flip"]
+                at = getattr(self, "_door_at", None)
+                if at:
+                    AX.door_place(g, *at)
+            self.viewport().update()
+        elif k == Qt.Key_M and self.selected and self.items[self.selected[0]][self.selected[1]].get("kind") in AX.DOORS:
+            self._push_undo()
+            it = self.items[self.selected[0]][self.selected[1]]
+            it["flip"] = not it.get("flip")
+            self.viewport().update()
         elif k == Qt.Key_R and (self.tool == "hole" or self.selected):
             if self.tool == "hole":
                 self.template["angle"] = (self.template.get("angle", 0) + 90) % 180
@@ -3545,7 +3615,7 @@ class MainWindow(QMainWindow):
         hsp.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         hd.addWidget(hsp)
         self._hdr = hd
-        tb.addWidget(self._btn("פתיחה", "פתיחת קובץ (Ctrl+O)\nPDF, תמונות (PNG, JPG, TIF, BMP, GIF, WEBP) ושרטוטי DWFx.\nתמונות ושרטוטים מומרים אוטומטית ל-PDF", self.open_dialog, primary=True))
+        tb.addWidget(self._btn("פתיחה", "פתיחת קובץ (Ctrl+O)\nPDF, תמונות (PNG, JPG, TIF, BMP, GIF, WEBP) ושרטוטים (DWG, DXF, DWF, DWFx).\nתמונות ושרטוטים מומרים אוטומטית ל-PDF", self.open_dialog, primary=True))
         tb.addSeparator()
         tb.addWidget(self._btn("שמירת\nשינויים", "שומר את התוספות ואת מחיקת העמודים בתוך הקובץ הפתוח (Ctrl+S)",
                                self.save_changes))
@@ -3602,6 +3672,10 @@ class MainWindow(QMainWindow):
         lm.addSeparator()
         for k in ("rect", "ellipse", "cloud"):
             self._act(lm, SHAPE_NAMES[k], lambda k=k: self._add_shape(k), "גוררים מפינה לפינה")
+        lm.addSeparator()
+        for k, t_ in (("door1", "דלת בודדת – 90 ס\"מ"), ("door2", "דלת כפולה – 140 ס\"מ")):
+            self._act(lm, t_, lambda k=k: self._add_door(k),
+                      "מקליקים במקום הדלת. הרוחב לפי קנ\"מ העמוד. R מסובב 90°, M הופך צד")
         mm = am.addMenu("סימנים")
         for k in ("x", "v", "q", "num"):
             self._act(mm, MARK_NAMES[k], lambda k=k: self._add_mark(k),
@@ -3703,9 +3777,11 @@ class MainWindow(QMainWindow):
         self.color_btn.changed.connect(self._pen_color)
         tb.addWidget(self.color_btn)
         self.width_box = QComboBox()
-        for t_, v_ in (("קו 0.25", 0.25), ("קו 0.5", 0.5), ("קו 1", 1.0), ("קו 2", 2.0), ("קו 4", 4.0)):
-            self.width_box.addItem(t_, v_)
-        self.width_box.setCurrentIndex(min(range(5), key=lambda k: abs(self.width_box.itemData(k) - self.view.pen_w)))
+        # העוביים הקודמים (0.25, 0.5, 1, 2, 4) ועוד ארבעה עובי עט שרטוט מקובלים: 0.13, 0.18, 0.35, 0.7
+        for v_ in (0.13, 0.18, 0.25, 0.35, 0.5, 0.7, 1.0, 2.0, 4.0):
+            self.width_box.addItem(f"קו {v_:g}", v_)
+        self.width_box.setCurrentIndex(min(range(self.width_box.count()),
+                                           key=lambda k: abs(self.width_box.itemData(k) - self.view.pen_w)))
         self.width_box.setToolTip("עובי הקו במ\"מ על הנייר — לעט, לקווים ולצורות")
         self.width_box.setFixedWidth(84)
         self.width_box.setFocusPolicy(Qt.NoFocus)
@@ -3910,6 +3986,15 @@ class MainWindow(QMainWindow):
                                      "Shift = ישר. Esc מסיים")
         self.view.setFocus()
 
+    def _add_door(self, kind):
+        if not self._need_doc():
+            return
+        self.view.set_tool("mark", {"kind": kind, "w": self.view.pen_w, "angle": 0.0, "flip": False})
+        S = self.view.scale_of(max(0, self.view._cur_page))
+        self.statusBar().showMessage(f"{MARK_NAMES[kind]}: מקליקים במקום הדלת (רוחב לפי קנ\"מ 1:{S:g}). "
+                                     "R מסובב 90°, M הופך את צד הפתיחה. Esc מסיים")
+        self.view.setFocus()
+
     def _add_mark(self, kind):
         if not self._need_doc():
             return
@@ -4094,7 +4179,9 @@ class MainWindow(QMainWindow):
         sel_t = None
         if v.selected and v.selected[1] < len(v.items.get(v.selected[0], [])):
             sel_t = v.items[v.selected[0]][v.selected[1]]["type"]
-        self.width_act.setVisible(v.tool in ("pen", "shape") or sel_t in ("ink", "shape"))
+        door = (v.tool == "mark" and (v.template or {}).get("kind") in AX.DOORS) or (
+            sel_t == "mark" and v.items[v.selected[0]][v.selected[1]].get("kind") in AX.DOORS)
+        self.width_act.setVisible(v.tool in ("pen", "shape") or sel_t in ("ink", "shape") or door)
         self.tsize_act.setVisible(v.tool == "text" or sel_t == "text" or v.editing is not None)
         # כפתור של פעולה פעילה נצבע באדום
         for b, on in ((getattr(self, "copy_btn", None), v.select_mode and v.select_purpose == "copy"),
@@ -4225,6 +4312,8 @@ class MainWindow(QMainWindow):
         self.view.pen_color = c
         QSettings(*brand.ORG).setValue("pen_color", c)
         v = self.view
+        if v.tool == "pen":
+            v.viewport().setCursor(v._tool_cursor())
         ref = v.editing or v.selected
         if ref:
             i, idx = ref
@@ -4263,7 +4352,7 @@ class MainWindow(QMainWindow):
         if v.selected:
             i, idx = v.selected
             it = v.items[i][idx]
-            if it["type"] in ("ink", "shape"):
+            if it["type"] in ("ink", "shape") or it.get("kind") in AX.DOORS:
                 v._push_undo()
                 it["w"] = w
                 v.viewport().update()
@@ -4867,6 +4956,7 @@ class MainWindow(QMainWindow):
     _converted = {}                     # תמונה → ה-PDF שנוצר ממנה (בהפעלה הזאת)
     IMG_EXT = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp", ".jfif")
     DWF_EXT = (".dwfx", ".dwf")
+    CAD_EXT = (".dxf", ".dwg")
 
     def _image_to_pdf(self, img):
         """תמונה → קובץ PDF ליד התמונה (אותו שם, סיומת pdf; אם קיים — עם מספר). מחזיר את הנתיב או None.
@@ -4919,6 +5009,123 @@ class MainWindow(QMainWindow):
             if QApplication.overrideCursor():
                 QApplication.restoreOverrideCursor()
 
+    def _is_old_dwf(self, path):
+        """קובץ DWF בפורמט הישן (שרטוט W2D, או קובץ DWF מלפני שנת 2000) – נפתח דרך מנוע השרטוטים."""
+        if not path.lower().endswith(".dwf"):
+            return False
+        try:
+            import dwf_open
+            if dwf_open.kind(path) == "w2d":
+                return True
+            with open(path, "rb") as f:
+                return f.read(6) == b"(DWF V"
+        except Exception:
+            return False
+
+    def _cad_open(self, src):
+        """פתיחת שרטוט DXF / DWG / DWF ישן: המרה ל-PDF בתהליך רקע, עם חלון התקדמות וביטול.
+        ה-PDF נשמר ליד המקור; אם כבר הומר והשרטוט לא השתנה – נפתח מיד. מחזיר את נתיב ה-PDF או None.
+        כל הקוד של השרטוטים נטען רק כאן, כשפותחים קובץ כזה."""
+        import cad_open
+        from PySide6.QtWidgets import QProgressDialog
+        conv = MainWindow._converted.get(src)
+        if conv and os.path.exists(conv):
+            return conv
+        if not os.path.exists(src):
+            QMessageBox.warning(self, APP_NAME, f"הקובץ לא נמצא:\n{src}")
+            return None
+        if src.lower().endswith(".dwg") and not cad_open.oda_path():
+            mb = QMessageBox(QMessageBox.Information, APP_NAME,
+                             "כדי לפתוח קובצי DWG צריך להתקין פעם אחת את ממיר הקבצים החינמי של ODA "
+                             "(ODA File Converter).\n\nאחרי ההתקנה קובצי DWG ייפתחו כאן ויומרו ל-PDF, בלי אוטוקד.",
+                             parent=self)
+            go = mb.addButton("לדף ההורדה", QMessageBox.AcceptRole)
+            mb.addButton("סגירה", QMessageBox.RejectRole)
+            mb.exec()
+            if mb.clickedButton() is go:
+                from PySide6.QtGui import QDesktopServices
+                from PySide6.QtCore import QUrl
+                QDesktopServices.openUrl(QUrl("https://www.opendesign.com/guestfiles/oda_file_converter"))
+            return None
+        stem = os.path.splitext(src)[0]
+        dirs = [os.path.dirname(src)]
+        if mail_share.in_temp(src):                     # קובץ מצורף ממייל: לא שומרים בתיקייה הזמנית
+            dirs = [self._save_dir()] + dirs
+        dirs.append(os.path.join(os.path.expanduser("~"), "Documents"))
+        target = None
+        for cand in dirs:
+            if not (cand and os.path.isdir(cand) and os.access(cand, os.W_OK)):
+                continue
+            base = os.path.join(cand, os.path.basename(stem))
+            for k in range(1, 50):
+                t = base + ("" if k == 1 else f" ({k})") + ".pdf"
+                if os.path.exists(t) and cad_open.is_current(t, src):      # כבר הומר, והשרטוט לא השתנה
+                    MainWindow._converted[src] = t
+                    return t
+                if not os.path.exists(t) and not os.path.exists(t + ".part") and self._find_tab(t) < 0:
+                    target = t
+                    break
+            if target:
+                break
+        if not target:
+            QMessageBox.warning(self, APP_NAME, "לא נמצאה תיקייה שאפשר לשמור בה את קובץ ה-PDF.")
+            return None
+        job = cad_open.CadJob(src, target)
+        dlg = QProgressDialog("פותח את השרטוט...", "ביטול", 0, 100, self)
+        dlg.setWindowTitle(APP_NAME)
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(400)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        dlg.setMinimumWidth(420)
+        try:
+            job.start()
+            while job.running:
+                job.poll()
+                left = job.left()
+                dlg.setLabelText(f"{os.path.basename(src)}\n{job.stage}  ·  {job.percent()}%" +
+                                 (f"  ·  נשארו כ-{left // 60}:{left % 60:02d}" if left else ""))
+                dlg.setValue(job.percent())
+                QApplication.processEvents()
+                if dlg.wasCanceled():
+                    job.cancel()
+                    break
+                QThread.msleep(40)
+        except Exception as e:
+            job.cancel()
+            job.result = ("err", str(e))
+        finally:
+            dlg.close()
+            dlg.deleteLater()
+        if not job.ok:
+            msg = job.result[1] if job.result and len(job.result) > 1 else ""
+            if msg != "ההמרה בוטלה":
+                QMessageBox.warning(self, APP_NAME, "לא ניתן לפתוח את השרטוט:\n" + os.path.basename(src) +
+                                    "\n\n" + str(msg))
+            return None
+        MainWindow._converted[src] = target
+        scales = job.result[2] if len(job.result) > 2 else []
+        name = os.path.basename(target)
+
+        def after():
+            v = self.view
+            try:
+                if v.path and os.path.abspath(v.path).lower() == os.path.abspath(target).lower():
+                    hit = False
+                    for i, sc in enumerate(scales or []):
+                        if sc and i not in v.scales:
+                            v.scales[i] = sc
+                            hit = True
+                    if hit:
+                        v._save_scales()
+                        v.scale_changed.emit(v.scale_of(max(0, v._cur_page)))
+                        v.viewport().update()
+            except Exception:
+                pass
+            self.statusBar().showMessage("השרטוט הומר ל-PDF ונשמר ליד המקור: " + name, 9000)
+        QTimer.singleShot(300, after)
+        return target
+
     def _dwf_start(self, src):
         """פתיחת שרטוט DWFx: מפעיל תהליך רקע שמכין עותק להצגה מיידית וממיר ל-PDF עמוד אחר עמוד.
         מחזיר (נתיב ה-PDF שייווצר ליד המקור, עבודת ההמרה) או None. הקוד נטען רק כאן, כשפותחים קובץ כזה."""
@@ -4927,11 +5134,6 @@ class MainWindow(QMainWindow):
         import tempfile
         import uuid
         kind = dwf_open.kind(src)
-        if kind == "w2d":
-            QMessageBox.information(self, APP_NAME,
-                                    "זהו קובץ DWF בפורמט הישן, והתוכנה עדיין לא פותחת אותו.\n\n"
-                                    "קובצי DWFx נפתחים ומומרים ל-PDF. אפשר לבקש מהשולח קובץ DWFx או PDF.")
-            return None
         if kind != "xps":
             QMessageBox.warning(self, APP_NAME, f"לא ניתן לפתוח את הקובץ:\n{src}")
             return None
@@ -5111,10 +5313,10 @@ class MainWindow(QMainWindow):
 
     def open_dialog(self):
         d = self.settings.value("last_dir", "")
-        path, _ = QFileDialog.getOpenFileName(self, "פתיחת קובץ PDF, תמונה או שרטוט DWFx", d,
-                                              "PDF, תמונות ו-DWFx (*.pdf *.png *.jpg *.jpeg *.jfif *.bmp *.gif *.tif *.tiff *.webp *.dwfx *.dwf);;"
+        path, _ = QFileDialog.getOpenFileName(self, "פתיחת קובץ PDF, תמונה או שרטוט", d,
+                                              "PDF, תמונות ושרטוטים (*.pdf *.png *.jpg *.jpeg *.jfif *.bmp *.gif *.tif *.tiff *.webp *.dwfx *.dwf *.dxf *.dwg);;"
                                               "קובצי PDF (*.pdf);;תמונות (*.png *.jpg *.jpeg *.jfif *.bmp *.gif *.tif *.tiff *.webp);;"
-                                              "שרטוטי DWFx (*.dwfx *.dwf);;"
+                                              "שרטוטים (*.dwg *.dxf *.dwf *.dwfx);;"
                                               "כל הקבצים (*.*)")
         if path:
             self.open_path(path)
@@ -5137,6 +5339,10 @@ class MainWindow(QMainWindow):
                 MainWindow._converted[img] = path
             QTimer.singleShot(300, lambda n=os.path.basename(path): self.statusBar().showMessage(
                 "התמונה הומרה ל-PDF ונשמרה ליד התמונה: " + n, 9000))
+        elif ask and (path.lower().endswith(self.CAD_EXT) or self._is_old_dwf(path)):
+            path = self._cad_open(os.path.abspath(path))
+            if not path:
+                return
         elif ask and path.lower().endswith(self.DWF_EXT):
             dwf = os.path.abspath(path)
             conv = MainWindow._converted.get(dwf)
@@ -5268,7 +5474,7 @@ class MainWindow(QMainWindow):
     def dropEvent(self, ev):
         for u in ev.mimeData().urls():
             p = u.toLocalFile()
-            if p and p.lower().endswith((".pdf",) + self.IMG_EXT + self.DWF_EXT):
+            if p and p.lower().endswith((".pdf",) + self.IMG_EXT + self.DWF_EXT + self.CAD_EXT):
                 self.open_path(p)
 
     def _dwf_stop(self, v):

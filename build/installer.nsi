@@ -23,6 +23,27 @@ VIAddVersionKey /LANG=${LANG_HEBREW} "CompanyName" "Tiktin"
 VIAddVersionKey /LANG=${LANG_HEBREW} "FileDescription" "Tiktin PDF Setup"
 VIAddVersionKey /LANG=${LANG_HEBREW} "LegalCopyright" "Tiktin"
 
+; $1 = סיומת, $0 = ריק אם אין אוטוקד במחשב
+Function TiktinDrawingAssoc
+  WriteRegStr HKCU "Software\Classes\$1\OpenWithProgids" "TiktinPDF-A.Drawing" ""
+  WriteRegStr HKCU "Software\Classes\Applications\TiktinPDF-A.exe\SupportedTypes" "$1" ""
+  ReadRegStr $2 HKCU "Software\Classes\$1" ""
+  StrCmp $0 "" 0 has_acad
+    WriteRegStr HKCU "Software\Classes\$1" "" "TiktinPDF-A.Drawing"
+    Return
+  has_acad:
+    StrCmp $2 "TiktinPDF-A.Drawing" 0 +2
+    DeleteRegValue HKCU "Software\Classes\$1" ""
+FunctionEnd
+
+Function un.TiktinDrawingUnassoc
+  DeleteRegValue HKCU "Software\Classes\$1\OpenWithProgids" "TiktinPDF-A.Drawing"
+  DeleteRegValue HKCU "Software\Classes\$1\OpenWithProgids" "TiktinPDF-A.Document"
+  ReadRegStr $2 HKCU "Software\Classes\$1" ""
+  StrCmp $2 "TiktinPDF-A.Drawing" 0 +2
+  DeleteRegValue HKCU "Software\Classes\$1" ""
+FunctionEnd
+
 Section "install"
   nsExec::Exec `powershell -NoProfile -Command "Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like '$INSTDIR\*' } | Stop-Process -Force"`
   RMDir /r "$INSTDIR\runtime"
@@ -75,6 +96,25 @@ Section "install"
   WriteRegStr HKCU "Software\Classes\.dwf\OpenWithProgids" "TiktinPDF-A.Document" ""
   WriteRegStr HKCU "Software\Classes\Applications\TiktinPDF-A.exe\SupportedTypes" ".dwf" ""
   WriteRegStr HKCU "Software\Classes\Applications\TiktinPDF-A.exe\shell\open\command" "" '"$INSTDIR\TiktinPDF-A.exe" "%1"'
+  ; שרטוטים (DWG, DXF, DWF, DWFx): תמיד ב"פתיחה באמצעות". ברירת מחדל לפתיחה בלחיצה כפולה – רק במחשב שאין בו אוטוקד;
+  ; במחשב עם אוטוקד (או אוטוקד LT) השרטוטים ממשיכים להיפתח באוטוקד
+  WriteRegStr HKCU "Software\Classes\TiktinPDF-A.Drawing" "" "שרטוט (TIKTINPDF)"
+  WriteRegStr HKCU "Software\Classes\TiktinPDF-A.Drawing\DefaultIcon" "" "$INSTDIR	iktin_pdf.ico"
+  WriteRegStr HKCU "Software\Classes\TiktinPDF-A.Drawing\shell\open\command" "" '"$INSTDIR\TiktinPDF-A.exe" "%1"'
+  SetRegView 64
+  StrCpy $0 ""
+  EnumRegKey $0 HKLM "SOFTWARE\Autodesk\AutoCAD" 0
+  StrCmp $0 "" 0 +2
+  EnumRegKey $0 HKLM "SOFTWARE\Autodesk\AutoCAD LT" 0
+  SetRegView lastused
+  StrCpy $1 ".dwg"
+  Call TiktinDrawingAssoc
+  StrCpy $1 ".dxf"
+  Call TiktinDrawingAssoc
+  StrCpy $1 ".dwf"
+  Call TiktinDrawingAssoc
+  StrCpy $1 ".dwfx"
+  Call TiktinDrawingAssoc
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TiktinPDF-A" "DisplayName" "TIKTINPDF – גרסה משרדית"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TiktinPDF-A" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TiktinPDF-A" "Publisher" "Tiktin"
@@ -103,6 +143,15 @@ Section "Uninstall"
   DeleteRegValue HKCU "Software\Classes\.tif\OpenWithProgids" "TiktinPDF-A.Document"
   DeleteRegValue HKCU "Software\Classes\.tiff\OpenWithProgids" "TiktinPDF-A.Document"
   DeleteRegValue HKCU "Software\Classes\.webp\OpenWithProgids" "TiktinPDF-A.Document"
+  StrCpy $1 ".dwg"
+  Call un.TiktinDrawingUnassoc
+  StrCpy $1 ".dxf"
+  Call un.TiktinDrawingUnassoc
+  StrCpy $1 ".dwf"
+  Call un.TiktinDrawingUnassoc
+  StrCpy $1 ".dwfx"
+  Call un.TiktinDrawingUnassoc
+  DeleteRegKey HKCU "Software\Classes\TiktinPDF-A.Drawing"
   DeleteRegKey HKCU "Software\Classes\Applications\TiktinPDF-A.exe"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\TiktinPDF-A"
   RMDir /r "$INSTDIR"
