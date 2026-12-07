@@ -3908,7 +3908,8 @@ class MainWindow(QMainWindow):
         if brand.PORTAL:
             tb.addWidget(self._btn("אפליקציה\nראשית", "פתיחת האפליקציה הראשית של טיקטין בדפדפן", self._open_portal,
                                    icon="home"))
-        ver = QLabel(f" גרסה {VERSION} | {BUILD_DATE} ")
+        rights = "" if brand.COMMERCIAL else " | כל הזכויות שמורות ליובל טיקטין"
+        ver = QLabel(f" גרסה {VERSION} | {BUILD_DATE}{rights} ")
         ver.setObjectName("ver")
         ver.setToolTip(f"גרסה {VERSION}, עודכנה {BUILD_DATE}. F1 = הוראות הפעלה")
         self.statusBar().addPermanentWidget(ver)
@@ -4209,7 +4210,7 @@ class MainWindow(QMainWindow):
             self._help.activateWindow()
             return
         from help import HelpDialog
-        self._help = HelpDialog(self, f"גרסה {VERSION} | {BUILD_DATE}")
+        self._help = HelpDialog(self, f"גרסה {VERSION} | {BUILD_DATE}" + ("" if brand.COMMERCIAL else " | כל הזכויות שמורות ליובל טיקטין"))
         self._help.destroyed.connect(lambda *_: setattr(self, "_help", None))
         self._help.show()
 
