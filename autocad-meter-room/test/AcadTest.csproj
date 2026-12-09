@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- בדיקת התוסף בלי אוטוקד: קריאת חדר מקווי השרטוט (יחידות, מלבן, דלת, צורה חופשית) והחלון עצמו (עם הפרמטר ui) -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RollForward>Major</RollForward>
+    <RootNamespace>Tiktin.MeterRoom</RootNamespace>
+    <NoWarn>CA1416</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\revit-meter-room\src\Engine\*.cs" Link="Engine\%(Filename)%(Extension)" />
+    <Compile Include="..\src\Geom\*.cs" Link="Geom\%(Filename)%(Extension)" />
+    <Compile Include="..\src\Ui\*.cs" Link="Ui\%(Filename)%(Extension)" />
+    <Compile Include="..\src\Brand.cs" Link="Brand.cs" />
+    <EmbeddedResource Include="..\..\revit-meter-room\src\Resources\logo.png" LogicalName="Tiktin.MeterRoom.logo.png" />
+  </ItemGroup>
+</Project>

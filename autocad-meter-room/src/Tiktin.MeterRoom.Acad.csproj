@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- תוסף אוטוקד "חדר מונים". בנייה פעם אחת לכל סדרה:
+       dotnet build -c Release -p:AcadSeries=R24   (אוטוקד 2021–2024, ‎.NET Framework 4.8)
+       dotnet build -c Release -p:AcadSeries=R25   (אוטוקד 2025–2026, ‎.NET 8)
+       dotnet build -c Release -p:AcadSeries=R26   (אוטוקד 2027, ‎.NET 10)
+       המנוע (Engine) משותף עם תוסף הרוויט – אותם קבצים בדיוק, בלי שום תלות ברוויט. -->
+  <PropertyGroup>
+    <AcadSeries Condition="'$(AcadSeries)' == ''">R25</AcadSeries>
+    <TargetFramework Condition="'$(AcadSeries)' == 'R24'">net48</TargetFramework>
+    <TargetFramework Condition="'$(AcadSeries)' == 'R25'">net8.0-windows</TargetFramework>
+    <TargetFramework Condition="'$(AcadSeries)' == 'R26'">net10.0-windows</TargetFramework>
+    <AcadNet Condition="'$(AcadSeries)' == 'R24'">24.0.0</AcadNet>
+    <AcadNet Condition="'$(AcadSeries)' == 'R25'">25.0.1</AcadNet>
+    <AcadNet Condition="'$(AcadSeries)' == 'R26'">26.0.0</AcadNet>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>false</UseWindowsForms>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssemblyName>Tiktin.MeterRoom.Acad</AssemblyName>
+    <RootNamespace>Tiktin.MeterRoom</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <NoWarn>CA1416;NU1701;MSB3277;NU1603</NoWarn>
+    <DefineConstants>$(DefineConstants);ACAD$(AcadSeries)</DefineConstants>
+    <Version Condition="'$(Version)' == ''">1.0.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="AutoCAD.NET" Version="$(AcadNet)" ExcludeAssets="runtime" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <Reference Include="System.Xaml" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\..\revit-meter-room\src\Engine\*.cs" Link="Engine\%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\revit-meter-room\src\Resources\logo.png" LogicalName="Tiktin.MeterRoom.logo.png" Link="Resources\logo.png" />
+    <EmbeddedResource Include="..\..\revit-meter-room\src\Resources\icon16.png" LogicalName="Tiktin.MeterRoom.icon16.png" Link="Resources\icon16.png" />
+    <EmbeddedResource Include="..\..\revit-meter-room\src\Resources\icon32.png" LogicalName="Tiktin.MeterRoom.icon32.png" Link="Resources\icon32.png" />
+  </ItemGroup>
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>BuildDate</_Parameter1>
+      <_Parameter2>$(TiktinBuildDate)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+</Project>

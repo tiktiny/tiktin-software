@@ -1,0 +1,59 @@
+name: build-autocad-meter-room
+# תוסף אוטוקד "חדר מונים": בנייה לאוטוקד 2021–2027 (שלוש סדרות), מתקין אחד, ופרסום לקישור הקבוע.
+# המנוע משותף עם תוסף הרוויט – שינוי בו בונה גם את התוסף לאוטוקד.
+on:
+  push:
+    branches: [main]
+    paths: ['autocad-meter-room/**', 'revit-meter-room/src/Engine/**', '.github/workflows/build-autocad-meter-room.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Version
+        id: v
+        shell: pwsh
+        run: |
+          $l = Get-Content autocad-meter-room/VERSION
+          "ver=$($l[0].Trim())" >> $env:GITHUB_OUTPUT
+          "date=$($l[1].Trim())" >> $env:GITHUB_OUTPUT
+      - name: Build add-in (AutoCAD R24 / R25 / R26)
+        shell: pwsh
+        run: |
+          foreach ($s in 'R24','R25','R26') {
+            Remove-Item autocad-meter-room/src/obj, autocad-meter-room/src/bin -Recurse -Force -ErrorAction SilentlyContinue
+            dotnet build autocad-meter-room/src/Tiktin.MeterRoom.Acad.csproj -c Release -p:AcadSeries=$s -p:Version=${{ steps.v.outputs.ver }} -p:TiktinBuildDate=${{ steps.v.outputs.date }} -o autocad-meter-room/out/$s
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            if (-not (Test-Path autocad-meter-room/out/$s/Tiktin.MeterRoom.Acad.dll)) { throw "missing dll $s" }
+          }
+      - name: Engine and drawing tests
+        shell: pwsh
+        run: |
+          dotnet run --project revit-meter-room/test/EngineTest.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          dotnet run --project autocad-meter-room/test/AcadTest.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /DAppVer=${{ steps.v.outputs.ver }} /DSrc=..\out autocad-meter-room/installer/MeterRoomAcad.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (-not (Test-Path autocad-meter-room/out/TiktinMeterRoomAcadSetup.exe)) { throw "no setup" }
+      - name: Publish to downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release view downloads *> $null
+          if ($LASTEXITCODE -ne 0) { gh release create downloads --title "Downloads" --notes "Fixed download links" --latest=false }
+          gh release upload downloads "autocad-meter-room/out/TiktinMeterRoomAcadSetup.exe#חדר מונים לאוטוקד ${{ steps.v.outputs.ver }}" --clobber
