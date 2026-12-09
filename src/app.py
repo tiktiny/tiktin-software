@@ -3877,6 +3877,8 @@ class MainWindow(QMainWindow):
                   "העמוד שמוצג מסתובב רבע סיבוב נגד כיוון השעון. UNDO מחזיר")
         self._act(vm, "סיבוב 180°", lambda *_: self.rotate_pages("page", "180", True),
                   "העמוד שמוצג מתהפך. UNDO מחזיר")
+        self._act(vm, "יישור לקריאה – טקסט ישר", lambda *_: self.rotate_pages("all", "upright", True),
+                  "כל עמוד בקובץ מסתובב לבד כך שהטקסט בו יעמוד ישר וקריא. עמוד שכבר ישר לא משתנה. UNDO מחזיר")
         vm.addSeparator()
         self.wheel_act = vm.addAction("גלגלת העכבר = זום")
         self.wheel_act.setCheckable(True)
