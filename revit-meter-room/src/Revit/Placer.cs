@@ -77,6 +77,7 @@ namespace Tiktin.MeterRoom.RevitSide
                     rep.Holes++; rep.Created.Add(fi.Id);
                 }
                 if (drawRoom != null) rep.Lines = DrawRoom(doc, view, p, drawRoom, rep.Created);
+                if (view != null && (view is ViewPlan)) try { Annotate(doc, view, p, items, holes, rep.Created); } catch { }
                 if (t.Commit() != TransactionStatus.Committed) throw new InvalidOperationException("רוויט לא אישר את השינוי.");
             }
             return rep;
@@ -113,6 +114,87 @@ namespace Tiktin.MeterRoom.RevitSide
         static void SetText(Element e, string name, string v)
         {
             try { var pr = e.LookupParameter(name); if (pr != null && !pr.IsReadOnly && pr.StorageType == StorageType.String) pr.Set(v); } catch { }
+        }
+
+        // ---- סימון בתוכנית: שם כל ארון, קווי חורים (מקווקו, נראים גם מתחת לארון), מידות רוחב ומרווחים לאורך כל קיר ומידת השטח הפנוי מול כל ארון
+        static void Annotate(Document doc, View view, Inputs p, List<Placed> items, List<PlacedHole> holes, List<ElementId> created)
+        {
+            GraphicsStyle dashed = null;
+            try
+            {
+                var lines = doc.Settings.Categories.get_Item(BuiltInCategory.OST_Lines);
+                foreach (Category sc in lines.SubCategories)
+                    if (sc.Name.IndexOf("Hidden", StringComparison.OrdinalIgnoreCase) >= 0 || sc.Name.Contains("נסתר")) { dashed = sc.GetGraphicsStyle(GraphicsStyleType.Projection); break; }
+            }
+            catch { }
+            DetailCurve Ln(V2 a, V2 b, bool dash)
+            {
+                if ((b - a).Len < 0.5) return null;
+                try
+                {
+                    var dc = doc.Create.NewDetailCurve(view, Line.CreateBound(X(a), X(b)));
+                    if (dash && dashed != null) try { dc.LineStyle = dashed; } catch { }
+                    created.Add(dc.Id); return dc;
+                }
+                catch { return null; }
+            }
+            ElementId tt = doc.GetDefaultElementTypeId(ElementTypeGroup.TextNoteType);
+            void Txt(V2 at, string s)
+            {
+                try { created.Add(TextNote.Create(doc, view.Id, X(at), s, new TextNoteOptions(tt) { HorizontalAlignment = HorizontalTextAlignment.Center, VerticalAlignment = VerticalTextAlignment.Middle }).Id); } catch { }
+            }
+            void Dim(V2 a, V2 b, ReferenceArray ra)
+            {
+                if (ra.Size < 2) return;
+                try { var d = doc.Create.NewDimension(view, Line.CreateBound(X(a), X(b)), ra); if (d != null) created.Add(d.Id); } catch { }
+            }
+
+            // לכל ארון: צירים, פינות, קווי צד (להפניית מידות), שם ומידת שטח פנוי
+            var runs = new Dictionary<string, List<(double s, Reference r)>>();
+            var runGeo = new Dictionary<string, (V2 o, V2 t, V2 f, double off)>();
+            foreach (var c in items)
+            {
+                var f = c.Face.Norm; var t = f.Left; double W = p.Eq[c.It.K].W, D = c.Dep;
+                V2 bl = c.Back - t * (W / 2), br = c.Back + t * (W / 2);
+                string name = c.It.Name + (c.It.No > 0 ? " " + c.It.No : "") + (string.IsNullOrEmpty(c.It.Apts) ? "" : "\r" + c.It.Apts);
+                if (c.It.Top) { Txt(c.Back + f * (D / 2) + t * (W / 2 + 35), name + "\r(מעל)"); continue; }
+                var hn = holes.Where(h => !h.H.Man).OrderBy(h => (h.Origin - c.Back).Len).FirstOrDefault();
+                if (hn != null && (hn.Origin - c.Back).Len < W / 2 + 5) name += "\rחור " + Math.Round(hn.H.SizeAlong) + "×" + Math.Round(hn.H.SizeDepth);
+                Txt(c.Back + f * (D / 2), name);
+                var s1 = Ln(bl, bl + f * D, false); var s2 = Ln(br, br + f * D, false);
+                // שטח פנוי מול הארון: קו חזית ← סוף אזור הדלת הפתוחה + המרווח
+                var lv = Layout.Leaves(p, c.It.K); double zEnd = D + (lv.Length > 0 ? lv.Max() : 0) + p.MinClear;
+                if (c.Zone != null) foreach (var q in c.Zone.P) zEnd = Math.Max(zEnd, (q - c.Back).Dot(f));
+                var fr = Ln(bl + f * D, br + f * D, false); var ze = Ln(bl + f * zEnd, br + f * zEnd, true);
+                if (fr != null && ze != null)
+                {
+                    var ra = new ReferenceArray(); ra.Append(fr.GeometryCurve.Reference); ra.Append(ze.GeometryCurve.Reference);
+                    var x = br + t * 12; Dim(x + f * D, x + f * zEnd, ra);
+                }
+                // רצף לאורך הקיר
+                string key = c.Edge + "|" + Math.Round(f.X, 3) + "|" + Math.Round(f.Y, 3);
+                if (!runGeo.ContainsKey(key)) { runGeo[key] = (c.Back, t, f, 0); runs[key] = new List<(double, Reference)>(); }
+                var g = runGeo[key]; if (zEnd > g.off) runGeo[key] = (g.o, g.t, g.f, zEnd);
+                if (s1 != null) runs[key].Add(((bl - g.o).Dot(g.t), s1.GeometryCurve.Reference));
+                if (s2 != null) runs[key].Add(((br - g.o).Dot(g.t), s2.GeometryCurve.Reference));
+            }
+            foreach (var kv in runs)
+            {
+                var g = runGeo[kv.Key]; var list = kv.Value.OrderBy(v => v.s).ToList(); if (list.Count < 2) continue;
+                var ra = new ReferenceArray(); foreach (var v in list) ra.Append(v.r);
+                var y = g.o + g.f * (g.off + 15);   // קו המידה – מעבר לאזור הדלתות הפתוחות
+                Dim(y + g.t * (list.First().s - 10), y + g.t * (list.Last().s + 10), ra);
+            }
+
+            // חורים ופתח אדם: מתאר מקווקו עם איקס וכיתוב
+            foreach (var h in holes)
+            {
+                var into = h.Face.Norm.Neg; var t = into.Left; double a = h.H.SizeAlong / 2, d = h.H.SizeDepth;
+                V2 p1 = h.Origin - t * a, p2 = h.Origin + t * a, p3 = p2 + into * d, p4 = p1 + into * d;
+                Ln(p1, p2, true); Ln(p2, p3, true); Ln(p3, p4, true); Ln(p4, p1, true);
+                Ln(p1, p3, true); Ln(p2, p4, true);
+                if (h.H.Man) Txt(h.Origin + into * (d / 2), "פתח אדם\r" + Math.Round(h.H.SizeAlong) + "×" + Math.Round(h.H.SizeDepth));
+            }
         }
 
         // חדר מוצע: קווי פרט של קירות החדר הפנימיים, פתח הדלת וכיתוב
