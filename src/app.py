@@ -3870,6 +3870,14 @@ class MainWindow(QMainWindow):
         self._act(vm, "עמוד מלא", lambda *_: self.view.fit_page(), shortcut="Ctrl+0")
         self._act(vm, "גודל אמיתי 100%", lambda: self.view.set_zoom(1.0), shortcut="Ctrl+1")
         vm.addSeparator()
+        # סיבוב העמוד שמוצג — אותה פעולה כמו בכפתור "סיבוב", כאן בהישג יד
+        self._act(vm, "סיבוב 90° ימינה", lambda *_: self.rotate_pages("page", "rot", True),
+                  "העמוד שמוצג מסתובב רבע סיבוב עם כיוון השעון. UNDO מחזיר")
+        self._act(vm, "סיבוב 90° שמאלה", lambda *_: self.rotate_pages("page", "rot", False),
+                  "העמוד שמוצג מסתובב רבע סיבוב נגד כיוון השעון. UNDO מחזיר")
+        self._act(vm, "סיבוב 180°", lambda *_: self.rotate_pages("page", "180", True),
+                  "העמוד שמוצג מתהפך. UNDO מחזיר")
+        vm.addSeparator()
         self.wheel_act = vm.addAction("גלגלת העכבר = זום")
         self.wheel_act.setCheckable(True)
         self.wheel_act.setToolTip("כשמסומן: הגלגלת מגדילה ומקטינה כמו באוטוקד, ו-Ctrl+גלגלת גולל")
@@ -3901,7 +3909,7 @@ class MainWindow(QMainWindow):
             self.green_btn = gb
             tb.addWidget(self.green_btn)
             tb.addSeparator()
-        tb.addWidget(self._menu_btn("תצוגה", "התאמה לרוחב, 100%, מצב גלגלת ומסך מלא", vm))
+        tb.addWidget(self._menu_btn("תצוגה", "התאמה לרוחב, 100%, סיבוב העמוד, מצב גלגלת ומסך מלא", vm))
         tb.addWidget(self._btn("מסך מלא", "השרטוט על כל המסך, בלי הסרגלים (F11). Esc או F11 חוזרים", self._toggle_full,
                                icon="full"))
         tb.addWidget(self._btn("הוראות\nF1", "הוראות ההפעלה של התוכנה (F1)", self.show_help, icon="help"))
