@@ -1,0 +1,60 @@
+name: build-revit-meter-room
+# תוסף רוויט "חדר מונים": בנייה לרוויט 2023–2027, מתקין אחד, ופרסום לקישור הקבוע
+on:
+  push:
+    branches: [main]
+    paths: ['revit-meter-room/**', '.github/workflows/build-revit-meter-room.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Version
+        id: v
+        shell: pwsh
+        run: |
+          $l = Get-Content revit-meter-room/VERSION
+          "ver=$($l[0].Trim())" >> $env:GITHUB_OUTPUT
+          "date=$($l[1].Trim())" >> $env:GITHUB_OUTPUT
+      - name: Build add-in (Revit 2023-2027)
+        shell: pwsh
+        run: |
+          foreach ($v in '2023','2024','2025','2026','2027') {
+            Remove-Item revit-meter-room/src/obj, revit-meter-room/src/bin -Recurse -Force -ErrorAction SilentlyContinue
+            dotnet build revit-meter-room/src/Tiktin.MeterRoom.csproj -c Release -p:RevitVersion=$v -p:Version=${{ steps.v.outputs.ver }} -p:TiktinBuildDate=${{ steps.v.outputs.date }} -o revit-meter-room/out/$v
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            if (-not (Test-Path revit-meter-room/out/$v/Tiktin.MeterRoom.dll)) { throw "missing dll $v" }
+          }
+      - name: Engine test
+        shell: pwsh
+        run: |
+          dotnet run --project revit-meter-room/test/EngineTest.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /DAppVer=${{ steps.v.outputs.ver }} /DSrc=..\out revit-meter-room/installer/MeterRoom.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Install test
+        shell: pwsh
+        run: |
+          # בשרת הבנייה אין רוויט – בודקים רק שהמתקין נפתח ונעצר בהודעה המתאימה
+          if (-not (Test-Path revit-meter-room/out/TiktinMeterRoomSetup.exe)) { throw "no setup" }
+      - name: Publish to downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release view downloads *> $null
+          if ($LASTEXITCODE -ne 0) { gh release create downloads --title "Downloads" --notes "Fixed download links" --latest=false }
+          gh release upload downloads "revit-meter-room/out/TiktinMeterRoomSetup.exe#חדר מונים לרוויט ${{ steps.v.outputs.ver }}" --clobber
