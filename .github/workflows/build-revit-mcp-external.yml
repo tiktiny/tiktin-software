@@ -1,0 +1,36 @@
+name: build-revit-mcp-external
+# תוסף חיצוני "MCP כללי לרוויט": אריזה עם אישור בקוד של יובל, ופרסום לקישור הקבוע
+on:
+  push:
+    branches: [main]
+    paths: ['revit-mcp-external/**', '.github/workflows/build-revit-mcp-external.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: v
+        shell: pwsh
+        run: |
+          "ver=$((Get-Content revit-mcp-external/VERSION)[0].Trim())" >> $env:GITHUB_OUTPUT
+      - name: Download and verify plugin files
+        shell: pwsh
+        run: ./revit-mcp-external/prepare.ps1
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /DAppVer=${{ steps.v.outputs.ver }} revit-mcp-external/installer/setup.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Publish to downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release upload downloads "revit-mcp-external/out/TiktinRevitMcpExternalSetup.exe#MCP כללי לרוויט ${{ steps.v.outputs.ver }}" --clobber
+          if ($LASTEXITCODE -ne 0) { exit 1 }
