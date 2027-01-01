@@ -18,7 +18,33 @@ function Has($it, [string]$want) {
   try { $a = $it.Attachments; for ($k = 1; $k -le $a.Count; $k++) { if ((Norm $a.Item($k).FileName) -eq $want) { return $true } } } catch {}
   return $false
 }
-function Show($m) { $m.Display(); try { $m.GetInspector.Activate() } catch {} }
+# פותח את חלון המייל ומביא אותו לחזית, כדי שאפשר יהיה להמשיך לכתוב בו מיד
+function Show($m) {
+  $m.Display()
+  try {
+    $ins = $m.GetInspector
+    if ($ins.WindowState -eq 1) { $ins.WindowState = 2 }
+    $ins.Activate()
+    try { $null = (New-Object -ComObject WScript.Shell).AppActivate($ins.Caption) } catch {}
+  } catch {}
+}
+# משפט פתיחה בראש התשובה. הסמן נשאר אחריו; החתימה והמייל המקורי נשארים מתחת
+function Intro($m, [string]$t) {
+  try {
+    $sel = $m.GetInspector.WordEditor.Windows.Item(1).Selection
+    $null = $sel.HomeKey(6)
+    $sel.InsertAfter($t)
+    $sel.Collapse(0)
+    return
+  } catch {}
+  try {
+    if ($m.BodyFormat -eq 1) { $m.Body = $t + "`r`n" + $m.Body; return }
+    $h = $m.HTMLBody
+    $rx = New-Object Text.RegularExpressions.Regex('<body[^>]*>', 'IgnoreCase')
+    $p = '<p dir="rtl" style="text-align:right">' + [Net.WebUtility]::HtmlEncode($t) + '</p>'
+    if ($rx.IsMatch($h)) { $m.HTMLBody = $rx.Replace($h, { param($x) $x.Value + $p }, 1) } else { $m.HTMLBody = $p + $h }
+  } catch {}
+}
 try {
   $o = New-Object -ComObject Outlook.Application
   if ($mode -eq 'new') {
@@ -26,7 +52,9 @@ try {
   } elseif ($mode -eq 'reply' -or $mode -eq 'replyall') {
     $it = $o.Session.GetItemFromID($id)
     if ($mode -eq 'replyall') { $r = $it.ReplyAll() } else { $r = $it.Reply() }
-    $null = $r.Attachments.Add($file); Show $r; 'OK'
+    $null = $r.Attachments.Add($file); Show $r
+    Intro $r 'להלן תגובתי ע"ג השרטוט למייל שנשלח.'
+    'OK'
   } elseif ($mode -eq 'find') {
     $want = Norm $name
     $c = @()
@@ -142,6 +170,11 @@ def _run(args, done):
 
     p.finished.connect(fin)
     p.errorOccurred.connect(fail)
+    try:        # התוכנה בחזית עכשיו: מרשים לחלון המייל של אאוטלוק לעלות לחזית במקומה
+        import ctypes
+        ctypes.windll.user32.AllowSetForegroundWindow(-1)
+    except Exception:
+        pass
     p.start("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                                "-WindowStyle", "Hidden", "-File", _script()] + args)
     return p

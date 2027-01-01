@@ -4577,10 +4577,11 @@ class MainWindow(QMainWindow):
         self._act(m, "שליחה במייל...", self.share_mail,
                   "נפתח מייל חדש באאוטלוק והקובץ מצורף אליו, כולל השינויים שעוד לא נשמרו")
         m.addSeparator()
-        self._reply_act = self._act(m, "תשובה לשולח עם הקובץ", lambda: self.share_reply(False),
-                                    "לקובץ שנפתח מתוך מייל: נפתחת תשובה לאותו מייל והקובץ המעודכן מצורף")
-        self._reply_all_act = self._act(m, "תשובה לכולם עם הקובץ", lambda: self.share_reply(True),
-                                        "כמו תשובה לשולח, אבל לכל מי שהיה במייל")
+        self._reply_all_act = self._act(m, "תשובה לשולח ולכל המכותבים עם הקובץ", lambda: self.share_reply(True),
+                                        "לקובץ שנפתח מתוך מייל: נפתחת תשובה לשולח ולכל מי שהיה מכותב במייל המקורי, "
+                                        "הקובץ המעודכן מצורף, והמייל עולה לחזית להמשך כתיבה")
+        self._reply_act = self._act(m, "תשובה לשולח בלבד עם הקובץ", lambda: self.share_reply(False),
+                                    "כמו למעלה, אבל רק למי ששלח את המייל")
         m.aboutToShow.connect(self._sync_share_menu)
 
     def _sync_share_menu(self):
@@ -4589,9 +4590,11 @@ class MainWindow(QMainWindow):
         for a in (self._reply_act, self._reply_all_act):
             a.setEnabled(ok)
         if ok and src.get("sender"):
-            self._reply_act.setText(f"תשובה ל{src['sender']} עם הקובץ")
+            self._reply_all_act.setText(f"תשובה ל{src['sender']} ולכל המכותבים עם הקובץ")
+            self._reply_act.setText(f"תשובה ל{src['sender']} בלבד עם הקובץ")
         else:
-            self._reply_act.setText("תשובה לשולח עם הקובץ")
+            self._reply_all_act.setText("תשובה לשולח ולכל המכותבים עם הקובץ")
+            self._reply_act.setText("תשובה לשולח בלבד עם הקובץ")
         if not ok:
             why = ("מחפש את המייל המקורי באאוטלוק..." if src and src.get("searching")
                    else "זמין רק לקובץ שנפתח מתוך מייל באאוטלוק")
@@ -4672,7 +4675,7 @@ class MainWindow(QMainWindow):
                 v.mail_src = {"id": eid, "sender": sender, "subject": subject}
                 if v is self.view:
                     self.statusBar().showMessage(
-                        f"הקובץ נפתח ממייל של {sender}. אחרי השינויים: קובץ ← שיתוף ← תשובה ל{sender} עם הקובץ",
+                        f"הקובץ נפתח ממייל של {sender}. אחרי השינויים: קובץ ← שיתוף ← תשובה ל{sender} ולכל המכותבים",
                         15000)
             else:
                 v.mail_src = None
