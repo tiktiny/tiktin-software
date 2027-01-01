@@ -1187,6 +1187,8 @@ class PdfView(QAbstractScrollArea):
         doc = pymupdf.open(src)
         if doc.needs_pass:
             doc.authenticate(pw or "")
+        if doc.is_pdf:
+            marks_store.hide_layer(doc)      # הסימונים השמורים מצוירים מהרשימה – בלי זה הם חוזרים גם אחרי מחיקה
         old = self.doc
         cur = max(0, self._cur_page)
         self.open_doc(doc, path, pw, src=src)
@@ -4577,29 +4579,18 @@ class MainWindow(QMainWindow):
         self._act(m, "שליחה במייל...", self.share_mail,
                   "נפתח מייל חדש באאוטלוק והקובץ מצורף אליו, כולל השינויים שעוד לא נשמרו")
         m.addSeparator()
-        self._reply_all_act = self._act(m, "תשובה לשולח ולכל המכותבים עם הקובץ", lambda: self.share_reply(True),
-                                        "לקובץ שנפתח מתוך מייל: נפתחת תשובה לשולח ולכל מי שהיה מכותב במייל המקורי, "
-                                        "הקובץ המעודכן מצורף, והמייל עולה לחזית להמשך כתיבה")
-        self._reply_act = self._act(m, "תשובה לשולח בלבד עם הקובץ", lambda: self.share_reply(False),
-                                    "כמו למעלה, אבל רק למי ששלח את המייל")
+        self._reply_act = self._act(m, "החזרת מייל עם השרטוט...", self.share_reply,
+                                    "לקובץ שנפתח מתוך מייל: התוכנה שואלת אם לענות לכל מי שהיה במייל המקורי או רק "
+                                    "לשולח, פותחת תשובה עם הקובץ המעודכן מצורף, והמייל עולה לחזית להמשך כתיבה")
         m.aboutToShow.connect(self._sync_share_menu)
 
     def _sync_share_menu(self):
         src = getattr(self.view, "mail_src", None)
         ok = bool(src and src.get("id"))
-        for a in (self._reply_act, self._reply_all_act):
-            a.setEnabled(ok)
-        if ok and src.get("sender"):
-            self._reply_all_act.setText(f"תשובה ל{src['sender']} ולכל המכותבים עם הקובץ")
-            self._reply_act.setText(f"תשובה ל{src['sender']} בלבד עם הקובץ")
-        else:
-            self._reply_all_act.setText("תשובה לשולח ולכל המכותבים עם הקובץ")
-            self._reply_act.setText("תשובה לשולח בלבד עם הקובץ")
+        self._reply_act.setEnabled(ok)
         if not ok:
-            why = ("מחפש את המייל המקורי באאוטלוק..." if src and src.get("searching")
-                   else "זמין רק לקובץ שנפתח מתוך מייל באאוטלוק")
-            for a in (self._reply_act, self._reply_all_act):
-                a.setToolTip(why)
+            self._reply_act.setToolTip("מחפש את המייל המקורי באאוטלוק..." if src and src.get("searching")
+                                       else "זמין רק לקובץ שנפתח מתוך מייל באאוטלוק")
 
     def _write_pdf(self, target):
         """כותב את המצב הנוכחי (כולל סימונים ומחיקת עמודים) לקובץ PDF."""
@@ -4655,10 +4646,29 @@ class MainWindow(QMainWindow):
         subj = os.path.splitext(os.path.basename(f))[0]
         mail_share.new_mail(f, subj, lambda ok, err: self._mail_done(ok, err, "מייל חדש"))
 
-    def share_reply(self, all_):
+    def _ask_reply_to(self, sender):
+        """שואל למי לענות. מחזיר True – לכל מי שהיה במייל, False – רק לשולח, None – ביטול."""
+        box = QMessageBox(self)
+        box.setWindowTitle(APP_NAME)
+        box.setIcon(QMessageBox.Question)
+        box.setText("החזרת מייל עם השרטוט")
+        box.setInformativeText(f"המייל המקורי התקבל מ{sender}.\nלמי לשלוח את התשובה?" if sender
+                               else "למי לשלוח את התשובה?")
+        b_all = box.addButton("לכל מי שהיה במייל", QMessageBox.AcceptRole)
+        b_one = box.addButton("רק לשולח", QMessageBox.ActionRole)
+        box.addButton("ביטול", QMessageBox.RejectRole)
+        box.setDefaultButton(b_all)
+        box.exec()
+        hit = box.clickedButton()
+        return True if hit is b_all else False if hit is b_one else None
+
+    def share_reply(self):
         v = self.view
         src = getattr(v, "mail_src", None)
         if not self._need_doc() or not (src and src.get("id")):
+            return
+        all_ = self._ask_reply_to(src.get("sender") or "")
+        if all_ is None:
             return
         f = self._mail_file()
         if not f:
@@ -4675,7 +4685,7 @@ class MainWindow(QMainWindow):
                 v.mail_src = {"id": eid, "sender": sender, "subject": subject}
                 if v is self.view:
                     self.statusBar().showMessage(
-                        f"הקובץ נפתח ממייל של {sender}. אחרי השינויים: קובץ ← שיתוף ← תשובה ל{sender} ולכל המכותבים",
+                        f"הקובץ נפתח ממייל של {sender}. אחרי השינויים: קובץ ← שיתוף ← החזרת מייל עם השרטוט",
                         15000)
             else:
                 v.mail_src = None
@@ -4716,6 +4726,21 @@ class MainWindow(QMainWindow):
                 self.settings.setValue("save_same_ok", True)
         return self._save_to(v.path)
 
+    def _reopen_after_failed_save(self, v):
+        """שמירה שנכשלה אחרי שהקובץ כבר נסגר: פותחים אותו שוב, כדי שהכרטיסייה תמשיך לעבוד והשינויים לא יאבדו."""
+        try:
+            if v.doc is not None and not v.doc.is_closed:
+                return
+            doc = pymupdf.open(v.src or v.path)
+            if doc.needs_pass:
+                doc.authenticate(v.pw or "")
+            if doc.is_pdf:
+                marks_store.hide_layer(doc)
+            v.doc = doc
+            v.viewport().update()
+        except Exception:
+            pass
+
     def _save_to(self, target):
         v = self.view
         if v.editor:
@@ -4728,6 +4753,7 @@ class MainWindow(QMainWindow):
             if same:
                 v.pool.close_docs()
                 v.analyzer.close_doc()
+                v.snaploader.close_doc()     # גם תהליך ההצמדה של המדידה מחזיק את הקובץ פתוח
                 v.doc.close()
                 for _ in range(30):
                     try:
@@ -4740,7 +4766,14 @@ class MainWindow(QMainWindow):
                     raise PermissionError("הקובץ פתוח בתוכנה אחרת")
         except Exception as e:
             QApplication.restoreOverrideCursor()
-            QMessageBox.warning(self, APP_NAME, f"השמירה נכשלה:\n{e}")
+            if same:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                self._reopen_after_failed_save(v)
+            QMessageBox.warning(self, APP_NAME, f"השמירה נכשלה:\n{e}\n\nהשינויים נשארו פתוחים בתוכנה. "
+                                                "אפשר לנסות שוב, או לשמור בשם אחר.")
             return False
         QApplication.restoreOverrideCursor()
         old_scales = dict(v.scales)
