@@ -261,24 +261,34 @@ def page_ink(page):
         for xx in range(nx):
             run += row[xx]
             sat[a + xx + 1] = sat[b + xx + 1] + run
-    text_h = None
+    text_h = text_ref = None
     try:
         hs = sorted(min(w[2] - w[0], w[3] - w[1]) for w in pymupdf.TextPage(dl.get_textpage()).extractWORDS()
                     if len(w[4]) >= 2)
         if len(hs) >= 5:
             text_h = hs[len(hs) // 2] * 0.6          # גובה האותיות עצמן, בלי הרווח שמעל ומתחת
+            text_ref = hs[int(len(hs) * 0.6)] * 0.6  # מעט מעל החציון – כתב זעיר (מידות, מספרי כבלים) לא מקטין את החותמת
     except Exception:
         pass
-    return {"cell": 1.0 / z, "nx": nx, "ny": ny, "sat": sat, "text_h": text_h, "PW": pr.width, "PH": pr.height}
+    return {"cell": 1.0 / z, "nx": nx, "ny": ny, "sat": sat, "text_h": text_h, "text_ref": text_ref,
+            "PW": pr.width, "PH": pr.height}
+
+
+TEXT_MIN_MM, TEXT_MAX_MM = 2.5, 4.5      # גבולות גובה הכתב בתוך החותמת בגיליון A4; בגיליון גדול הם גדלים
+SIZES = (("קטנה", 0.75), ("רגילה", 1.0), ("גדולה", 1.35))
 
 
 def auto_width_mm(slot, ink, factor=1.0):
-    """רוחב החותמת (מ"מ) כך שהכתב שבה יהיה בגודל הכתב שבשרטוט; בעמוד בלי טקסט — יחסית לגודל הדף."""
+    """רוחב החותמת (מ"מ): הכתב שבה בגודל הכתב שבשרטוט, אבל תמיד בתחום קריא – לא קטן מ-2.5 מ"מ ולא גדול
+    מ-4.5 מ"מ בגיליון A4, ובגיליון גדול יותר התחום גדל כשורש היחס (גיליון גדול נקרא ממרחק גדול יותר)."""
+    mm = 72.0 / 25.4
     side = min(ink["PW"], ink["PH"])
-    th = ink["text_h"] or side * 0.0065
+    k = max(1.0, (side / mm / 297.0) ** 0.5) * mm
+    th = ink.get("text_ref") or ink.get("text_h") or 3.0 * k
+    th = min(max(th, TEXT_MIN_MM * k), TEXT_MAX_MM * k)
     h = th / TEXT_FRAC.get(slot, 0.086 if date_pos(slot) else 0.12) * factor
-    h = min(max(h, side * 0.03), side * 0.30)
-    return (h / max(aspect(slot), 0.05)) / (72.0 / 25.4)
+    h = min(h, side * 0.30)
+    return (h / max(aspect(slot), 0.05)) / mm
 
 
 def find_free_spot(ink, W, H, cx, cy, blocked=(), margin=3.0):

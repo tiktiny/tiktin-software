@@ -2098,7 +2098,7 @@ class PdfView(QAbstractScrollArea):
         return ink
 
     def stamp_auto_w(self, i, slot):
-        k = QSettings(*brand.ORG).value(f"stamp_k{slot}", 1.0, type=float) if isinstance(slot, int) else 1.0
+        k = QSettings(*brand.ORG).value(f"stamp_f{slot}", 1.0, type=float) if isinstance(slot, int) else 1.0
         return stamps.auto_width_mm(slot, self._page_ink(i), min(max(k, 0.3), 4.0))
 
     def _stamp_fit(self, i, it, autosize=False):
@@ -2525,7 +2525,7 @@ class PdfView(QAbstractScrollArea):
                             ink = self._page_ink(i)
                             auto = stamps.auto_width_mm(sl, ink, 1.0)
                             QSettings(*brand.ORG).setValue(
-                                f"stamp_k{sl}", min(max(self.items[i][idx]["w"] / max(auto, 0.1), 0.3), 4.0))
+                                f"stamp_f{sl}", min(max(self.items[i][idx]["w"] / max(auto, 0.1), 0.3), 4.0))
                         except Exception:
                             pass
                 elif orig["type"] == "mark":
@@ -2961,6 +2961,74 @@ class MainWindow(QMainWindow):
         on = bool(self.view.stamp_pending)
         if on or getattr(self, "_sbar", None) is not None:
             self._stamp_bar().setVisible(on)
+        self._sync_stamp_size()
+
+    def _sel_stamp(self):
+        """החותמת המסומנת כרגע (עמוד, פריט), או None."""
+        v = self.view
+        try:
+            i, idx = v.selected
+            it = v.items[i][idx]
+            return (i, it) if it["type"] == "stamp" else None
+        except Exception:
+            return None
+
+    def _stamp_size_bar(self):
+        """שלושה כפתורי גודל בשורה התחתונה כשחותמת מסומנת (נבנים בפעם הראשונה בלבד)."""
+        if getattr(self, "_szbar", None) is None:
+            w = QWidget()
+            lay = QHBoxLayout(w)
+            lay.setContentsMargins(0, 0, 6, 0)
+            lay.setSpacing(4)
+            lay.addWidget(QLabel("גודל החותמת:"))
+            self._sz_btns = []
+            for text, f in stamps.SIZES:
+                b = QPushButton(text)
+                b.setCheckable(True)
+                b.setStyleSheet(f"QPushButton {{ background: white; border: 1px solid #b9bfc7; border-radius: 4px; "
+                                f"padding: 3px 12px; }} QPushButton:checked {{ background: {ACCENT}; color: white; "
+                                f"border-color: {ACCENT}; font-weight: 600; }}")
+                b.setToolTip("הגודל נזכר לחותמת הזאת גם בפעם הבאה. אפשר גם לגרור פינה של החותמת")
+                b.clicked.connect(lambda _=False, f=f: self._set_stamp_size(f))
+                lay.addWidget(b)
+                self._sz_btns.append((b, f))
+            self.statusBar().addPermanentWidget(w)
+            self._szbar = w
+        return self._szbar
+
+    def _sync_stamp_size(self, *_):
+        sel = self._sel_stamp()
+        if sel is None:
+            if getattr(self, "_szbar", None) is not None:
+                self._szbar.setVisible(False)
+            return
+        bar = self._stamp_size_bar()
+        try:
+            i, it = sel
+            auto = stamps.auto_width_mm(it.get("slot"), self.view._page_ink(i), 1.0)
+            k = it["w"] / max(auto, 0.1)
+        except Exception:
+            k = 0
+        for b, f in self._sz_btns:
+            b.setChecked(abs(k - f) < 0.03)
+        bar.setVisible(True)
+
+    def _set_stamp_size(self, f):
+        sel = self._sel_stamp()
+        if sel is None:
+            return
+        v = self.view
+        i, it = sel
+        try:
+            auto = stamps.auto_width_mm(it.get("slot"), v._page_ink(i), 1.0)
+        except Exception:
+            return
+        v._push_undo()
+        it["w"] = auto * f
+        if isinstance(it.get("slot"), int):
+            QSettings(*brand.ORG).setValue(f"stamp_f{it['slot']}", f)
+        v.viewport().update()
+        self._sync_stamp_size()
 
     def _wire(self, v):
         """מחבר כרטיסייה לחלון הזה (גם כרטיסייה שהגיעה מחלון אחר)."""
@@ -3018,6 +3086,7 @@ class MainWindow(QMainWindow):
             self._tab_title(v)
             if v is self.view:
                 self._on_changed()
+                self._sync_stamp_size()
 
     def _show_tabs(self):
         self.tabbar.setVisible(any(v.sizes for v in self._views) and not self.hdr_bar.isHidden())
@@ -4155,6 +4224,10 @@ class MainWindow(QMainWindow):
             self.view.set_tool("pan")
             self.statusBar().clearMessage()
             return True
+        # חותמת שסומנה או שוחררה: מציגים או מסתירים את כפתורי הגודל (אחרי שהקליק טופל)
+        if ev.type() in (QEvent.MouseButtonRelease, QEvent.KeyRelease) and (
+                isinstance(obj, PdfView) or isinstance(obj.parent(), PdfView)):
+            QTimer.singleShot(0, self._sync_stamp_size)
         return super().eventFilter(obj, ev)
 
     def _erase_mode(self, tool):
