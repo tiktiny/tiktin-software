@@ -602,8 +602,23 @@ class PdfView(QAbstractScrollArea):
             return
         if mode == "page":
             self.fit_page(instant=True)
+        elif mode == "height":
+            self.fit_height(instant=True)
         else:
             self.fit_width(instant=True)
+
+    def fit_height(self, instant=False):
+        """העמוד ממלא את גובה החלון (שימושי בגיליון רחב ונמוך)."""
+        if not self.sizes:
+            return
+        self._fit_vp = (self.viewport().width(), self.viewport().height())
+        i = max(0, self._cur_page)
+        z = max(50, self.viewport().height() - 2 * MARGIN) / self.sizes[i][1]
+        self._auto_fit = "height"
+        self.set_zoom(z, user=False)
+        self.verticalScrollBar().setValue(int(self.page_rect(i).y() - MARGIN))
+        if instant:
+            self._settle_zoom()
 
     def fit_width(self, instant=False):
         z = self._fit_zoom(False)
@@ -3871,8 +3886,6 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
 
         # ----- סיבוב ועמוד
-        plbl = QLabel("עמוד")
-        plbl.setObjectName("pagelbl")
         self.page_edit = QLineEdit()
         self.page_edit.setFixedWidth(40)
         self.page_edit.setAlignment(Qt.AlignCenter)
@@ -3899,9 +3912,32 @@ class MainWindow(QMainWindow):
         self.rotate_btn = self._menu_btn("סיבוב", "סיבוב העמוד הנוכחי או כל העמודים: 90°, 180°, לאורך, לרוחב "
                                                    "או טקסט ישר (Ctrl+R)", rm)
         tb.addWidget(self.rotate_btn)
-        tb.addWidget(plbl)
+        # סיבוב בלחיצה אחת של העמוד שמוצג (אותה פעולה כמו בתפריט "סיבוב"; UNDO מחזיר)
+        rr = self._btn("סיבוב\nימינה", "העמוד שמוצג מסתובב רבע סיבוב עם כיוון השעון. UNDO מחזיר",
+                       lambda *_: self.rotate_pages("page", "rot", True), icon="rotate")
+        rl = self._btn("סיבוב\nשמאלה", "העמוד שמוצג מסתובב רבע סיבוב נגד כיוון השעון. UNDO מחזיר",
+                       lambda *_: self.rotate_pages("page", "rot", False), icon="rotate")
+        from PySide6.QtGui import QTransform
+        from ribbon import icon as ribbon_icon
+        pm_ = ribbon_icon("rotate").pixmap(QSize(48, 48)).transformed(QTransform().scale(-1, 1))
+        pm_.setDevicePixelRatio(2.0)
+        rl.setIcon(QIcon(pm_))
+        tb.addWidget(rr)
+        tb.addWidget(rl)
+
+        def pg(text, tip, step):
+            b_ = QToolButton()
+            b_.setObjectName("fz")
+            b_.setText(text)
+            b_.setToolTip(tip)
+            b_.setFocusPolicy(Qt.NoFocus)
+            b_.clicked.connect(lambda *_: self.view.go_page(max(0, self.view._cur_page) + step)
+                               if self.view.sizes else None)
+            return b_
+        tb.addWidget(pg("\u2039", "העמוד הקודם (Page Up)", -1))
         tb.addWidget(self.page_edit)
         tb.addWidget(self.page_total)
+        tb.addWidget(pg("\u203a", "העמוד הבא (Page Down)", 1))
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         tb.addWidget(spacer)
@@ -3935,9 +3971,11 @@ class MainWindow(QMainWindow):
         zl.addWidget(fz("+", "הגדלה (Ctrl++)", lambda: self.view.set_zoom(self.view.zoom * 1.25)))
         zl.addWidget(fz("התאמה למסך", "הצגת העמוד כולו במסך (Ctrl+0)", lambda *_: self.view.fit_page()))
         zl.addWidget(fz("התאמה לרוחב", "העמוד ממלא את רוחב החלון (Ctrl+2)", lambda *_: self.view.fit_width()))
+        zl.addWidget(fz("התאמה לגובה", "העמוד ממלא את גובה החלון (Ctrl+3)", lambda *_: self.view.fit_height()))
         hd.addWidget(zg)
         vm = self._menu(self)
         self._act(vm, "התאמה לרוחב", lambda *_: self.view.fit_width(), shortcut="Ctrl+2")
+        self._act(vm, "התאמה לגובה", lambda *_: self.view.fit_height(), shortcut="Ctrl+3")
         self._act(vm, "עמוד מלא", lambda *_: self.view.fit_page(), shortcut="Ctrl+0")
         self._act(vm, "גודל אמיתי 100%", lambda: self.view.set_zoom(1.0), shortcut="Ctrl+1")
         vm.addSeparator()
@@ -3964,6 +4002,9 @@ class MainWindow(QMainWindow):
                   "הקובץ הנוכחי עובר לחלון משלו (למסך שני). אפשר גם לגרור את הכרטיסייה החוצה")
         vm.addSeparator()
         self._act(vm, "הוראות הפעלה", self.show_help, shortcut="F1")
+        if brand.PORTAL:
+            self._act(vm, "האפליקציה הראשית של טיקטין", self._open_portal,
+                      "פתיחת האפליקציה הראשית של טיקטין בדפדפן")
         if not brand.COMMERCIAL:           # תקן ירוק — כלי של משרד טיקטין בלבד
             gm = self._menu(self)
             self._act(gm, "מילוי אוטומטי – הטופס הממולא נפתח בלשונית חדשה", self._green_auto,
@@ -3982,13 +4023,7 @@ class MainWindow(QMainWindow):
             self.green_btn = gb
             tb.addWidget(self.green_btn)
             tb.addSeparator()
-        tb.addWidget(self._menu_btn("תצוגה", "התאמה לרוחב, 100%, סיבוב העמוד, מצב גלגלת ומסך מלא", vm))
-        tb.addWidget(self._btn("מסך מלא", "השרטוט על כל המסך, בלי הסרגלים (F11). Esc או F11 חוזרים", self._toggle_full,
-                               icon="full"))
-        tb.addWidget(self._btn("הוראות\nF1", "הוראות ההפעלה של התוכנה (F1)", self.show_help, icon="help"))
-        if brand.PORTAL:
-            tb.addWidget(self._btn("אפליקציה\nראשית", "פתיחת האפליקציה הראשית של טיקטין בדפדפן", self._open_portal,
-                                   icon="home"))
+        tb.addWidget(self._menu_btn("תצוגה", "התאמה לרוחב ולגובה, 100%, סיבוב העמוד, מצב גלגלת, מסך מלא (F11), הוראות (F1) והאפליקציה הראשית", vm))
         rights = "" if brand.COMMERCIAL else " | כל הזכויות שמורות ליובל טיקטין"
         ver = QLabel(f" גרסה {VERSION} | {BUILD_DATE}{rights} ")
         ver.setObjectName("ver")
